@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ so_no(s.id) }}{% endblock %}
+{% block body %}
+<div class="page-head"><div><div class="small muted"><a href="{{ url_for('sales') }}">Sales</a></div><h1>{{ so_no(s.id) }}</h1>
+  <p class="sub">{{ s.customer or 'Walk-in' }} · {{ s.location }} · {{ s.ts|date }} · recorded by {{ s.user_name or '—' }}</p></div>
+  <a class="btn" href="{{ url_for('sale_new') }}">Record another</a></div>
+<div class="card" style="max-width:820px"><div class="table-scroll"><table class="tbl">
+  <thead><tr><th>Product</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
+  <tbody>{% for l in lines %}<tr><td><a href="{{ url_for('product', pid=l.product_id) }}">{{ l.name }}</a><div class="sub mono">{{ l.sku }}</div></td><td class="num">{{ l.qty }}</td><td class="num">{{ l.unit_price|money }}</td><td class="num">{{ (l.qty * l.unit_price)|money }}</td></tr>{% endfor %}</tbody>
+  <tfoot><tr><td>Total</td><td></td><td></td><td class="num">{{ s.total|money }}</td></tr></tfoot></table></div></div>
+{% endblock %}

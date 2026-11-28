@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Sales{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Sales</h1><p class="sub">Sales recorded here. Daily point-of-sale imports feed the forecasts but aren't listed.</p></div>
+  <a class="btn primary" href="{{ url_for('sale_new') }}">+ Record a sale</a></div>
+<div class="card"><div class="table-scroll"><table class="tbl">
+  <thead><tr><th>Sale</th><th>Customer</th><th>Location</th><th class="num">Units</th><th class="num">Total</th><th>By</th><th>When</th></tr></thead>
+  <tbody>{% for s in rows %}
+    <tr><td><a href="{{ url_for('sale', sid=s.id) }}"><b>{{ so_no(s.id) }}</b></a></td><td>{{ s.customer or 'Walk-in' }}</td><td>{{ s.location }}</td>
+      <td class="num">{{ s.units }}</td><td class="num">{{ s.total|money }}</td><td>{{ s.user_name or '—' }}</td><td class="small">{{ s.ts|ago }}</td></tr>
+  {% else %}<tr><td colspan="7" class="empty">No sales recorded yet. <a href="{{ url_for('sale_new') }}">Record the first one</a>.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

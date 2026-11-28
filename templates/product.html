@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_m.html" import health, cover, csrf, status with context %}
+{% block title %}{{ p.name }}{% endblock %}
+{% block body %}
+<div class="page-head">
+  <div><div class="small muted"><a href="{{ url_for('products') }}">Products</a> / <span class="mono">{{ p.sku }}</span></div>
+    <h1>{{ p.name }} {{ health(p.health) }}{% if not p.active %} <span class="badge plain">archived</span>{% endif %}</h1></div>
+  <div class="actions">
+    {% if can('manager') %}
+      <a class="btn" href="{{ url_for('product_edit', pid=p.id) }}">Edit</a>
+      <form method="post" action="{{ url_for('product_archive', pid=p.id) }}">{{ csrf() }}<button class="btn {{ 'danger' if p.active }}">{{ 'Archive' if p.active else 'Restore' }}</button></form>
+      <a class="btn primary" href="{{ url_for('po_new', product=p.id, qty=p.suggest) }}">Order {{ p.suggest }}</a>
+    {% endif %}
+  </div>
+</div>
+<div class="kpis">
+  <div class="kpi"><div class="label">On hand</div><div class="value">{{ p.on_hand }} <span class="small muted">{{ p.unit }}</span></div><div class="foot">reorder at {{ p.reorder_level }}</div></div>
+  <div class="kpi"><div class="label">On order</div><div class="value">{{ p.on_order }}</div><div class="foot">{{ open_lines|length }} open PO line{{ 's' if open_lines|length != 1 }}</div></div>
+  <div class="kpi"><div class="label">Forecast demand</div><div class="value">{{ p.daily_demand }}/day</div><div class="foot"><span class="{{ 'up' if p.trend_pct >= 0 else 'down' }}">{{ '%+.1f'|format(p.trend_pct) }}%</span> last 7d vs prior 3 weeks</div></div>
+  <div class="kpi {{ 'alert' if p.health in ('out', 'low') }}"><div class="label">Days of cover</div><div class="value">{{ cover(p) }}</div><div class="foot">lead time {{ p.lead_time_days or '—' }} days</div></div>
+</div>
+<div class="grid g-main">
+  <div class="stack">
+    <div class="card"><h2>Units sold per day <span class="muted small">last 28 days</span></h2>
+      <div class="chart" data-chart="bar" data-format="int" data-points='{{ chart|tojson }}'></div></div>
+    <div class="card"><h2>Stock movements</h2>
+      <div class="table-scroll"><table class="tbl">
+        <thead><tr><th>When</th><th>Type</th><th>Location</th><th class="num">Change</th><th>By</th><th>Note</th></tr></thead>
+        <tbody>{% for m in moves %}
+          <tr><td class="small">{{ m.ts|ago }}</td><td>{{ m.kind|replace('_', ' ') }}{% if m.ref_type == 'po' %} · <a href="{{ url_for('po', po_id=m.ref_id) }}">{{ po_no(m.ref_id) }}</a>{% elif m.ref_type == 'sale' %} · <a href="{{ url_for('sale', sid=m.ref_id) }}">{{ so_no(m.ref_id) }}</a>{% endif %}</td>
+            <td class="mono small">{{ m.loc }}</td><td class="num {{ 'up' if m.qty_delta > 0 else 'down' }}">{{ '%+d'|format(m.qty_delta) }}</td>
+            <td class="small">{{ m.user_name or '—' }}</td><td class="small muted">{{ m.note or '' }}</td></tr>
+        {% else %}<tr><td colspan="6" class="empty">No movements yet (daily POS imports are hidden here).</td></tr>{% endfor %}</tbody></table></div></div>
+  </div>
+  <div class="stack">
+    <div class="card"><h2>Stock by location</h2>
+      <ul class="list">{% for s in stock %}<li><span>{{ s.name }} <span class="muted mono small">{{ s.code }}</span></span><b>{{ s.qty }}</b></li>{% endfor %}</ul>
+      <h3>Transfer</h3>
+      <form method="post" action="{{ url_for('product_transfer', pid=p.id) }}" class="inline-form">{{ csrf() }}
+        <div><label class="f">From</label><select name="from_loc">{% for s in stock %}<option value="{{ s.id }}">{{ s.code }}</option>{% endfor %}</select></div>
+        <div><label class="f">To</label><select name="to_loc">{% for s in stock|reverse %}<option value="{{ s.id }}">{{ s.code }}</option>{% endfor %}</select></div>
+        <div><label class="f">Qty</label><input name="qty" type="number" min="1" required></div>
+        <button class="btn">Move</button></form>
+      {% if can('manager') %}
+      <h3>Stock count</h3>
+      <form method="post" action="{{ url_for('product_adjust', pid=p.id) }}" class="inline-form">{{ csrf() }}
+        <div><label class="f">Location</label><select name="location_id">{% for s in stock %}<option value="{{ s.id }}">{{ s.code }} ({{ s.qty }})</option>{% endfor %}</select></div>
+        <div><label class="f">Counted</label><input name="counted" type="number" min="0" required></div>
+        <div style="flex-basis:100%"><label class="f">Reason</label><input name="reason" placeholder="Cycle count, damaged, found…" required></div>
+        <button class="btn">Save count</button></form>
+      {% endif %}
+    </div>
+    <div class="card"><h2>Details</h2>
+      <dl class="dl"><dt>Category</dt><dd>{{ p.category }}</dd><dt>Cost</dt><dd>{{ p.cost|money }}</dd><dt>Price</dt><dd>{{ p.price|money }}
+        <span class="muted small">({{ '%.0f'|format((p.price - p.cost) / p.price * 100 if p.price else 0) }}% margin)</span></dd>
+        <dt>Primary supplier</dt><dd>{{ p.supplier or '—' }}{% if p.lead_time_days %} <span class="muted small">{{ p.lead_time_days }}-day lead</span>{% endif %}</dd>
+        <dt>Backup supplier</dt><dd>{{ backup.name if backup else '—' }}</dd><dt>Stock value</dt><dd>{{ p.value|money }}</dd></dl>
+      {% if open_lines %}<h3>Open orders</h3><ul class="list">{% for o in open_lines %}
+        <li><a href="{{ url_for('po', po_id=o.id) }}">{{ po_no(o.id) }}</a> {{ status(o.status) }}<span>{{ o.remaining }} due {{ o.expected_at|ago if o.expected_at else '' }}</span></li>{% endfor %}</ul>{% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

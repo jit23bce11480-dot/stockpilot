@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · {{ APP_NAME }}</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><path d='M8 12l8-4 8 4v9l-8 4-8-4z M8 12l8 4 8-4M16 16v9' fill='none' stroke='white' stroke-width='2.2' stroke-linejoin='round'/></svg>">
+  <link rel="stylesheet" href="{{ url_for('static', filename='base.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+{% set ep = request.endpoint or '' %}
+{% macro nav(endpoint, label, icon, match) -%}
+  <a class="nav {{ 'on' if ep.startswith(match) }}" href="{{ url_for(endpoint) }}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icon|safe }}</svg>{{ label }}{{ caller() if caller }}</a>
+{%- endmacro %}
+<div class="mobile-top">
+  <button onclick="document.body.classList.toggle('nav-open')" aria-label="Open menu"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  {{ APP_NAME }}
+</div>
+<div class="shell">
+  <aside class="side" onclick="if(event.target.closest('a'))document.body.classList.remove('nav-open')">
+    <div class="logo"><svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563eb"/><path d="M8 12l8-4 8 4v9l-8 4-8-4z M8 12l8 4 8-4M16 16v9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></svg>{{ APP_NAME }}</div>
+    {{ nav('dashboard', 'Dashboard', '<path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/>', 'dashboard') }}
+    {{ nav('products', 'Products', '<path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/>', 'product') }}
+    {{ nav('pos', 'Purchase orders', '<path d="M6 2h9l5 5v15H6zM14 2v6h6M9 13h6M9 17h6"/>', 'po') }}
+    {{ nav('sales', 'Sales', '<path d="M3 3h2l2.4 12.4a2 2 0 002 1.6h8.2a2 2 0 002-1.6L21 7H6M9 21h.01M18 21h.01"/>', 'sale') }}
+    {{ nav('suppliers', 'Suppliers', '<path d="M1 3h15v13H1zM16 8h4l3 3v5h-7M5.5 21a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM18.5 21a2.5 2.5 0 100-5 2.5 2.5 0 000 5z"/>', 'supplier') }}
+    <div class="sep">Automation</div>
+    {{ nav('planner', 'Restock planner', '<path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/>', 'planner') }}
+    <div class="sep">Insight</div>
+    {{ nav('reports', 'Reports', '<path d="M3 3v18h18M7 15l4-4 3 3 6-6"/>', 'reports') }}
+    {{ nav('activity', 'Activity', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>', 'activity') }}
+    {% if can('admin') %}{{ nav('users', 'Users', '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8"/>', 'users') }}{% endif %}
+    <div class="me">
+      <b>{{ user.name }}</b><span class="muted">{{ user.role|capitalize }}</span>
+      <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button>Sign out</button></form>
+    </div>
+  </aside>
+  <main class="main">
+    {% with msgs = get_flashed_messages(with_categories=true) %}
+      {% for cat, m in msgs %}<div class="flash {{ cat }}" role="status">{{ m }}</div>{% endfor %}
+    {% endwith %}
+    {% block body %}{% endblock %}
+  </main>
+</div>
+<script>window.CSRF = {{ csrf_token()|tojson }};</script>
+<script src="{{ url_for('static', filename='charts.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

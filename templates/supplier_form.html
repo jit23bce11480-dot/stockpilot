@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_m.html" import csrf with context %}
+{% block title %}{{ 'Edit supplier' if s.id else 'New supplier' }}{% endblock %}
+{% block body %}
+<div class="page-head"><h1>{{ 'Edit ' ~ s.name if s.id else 'New supplier' }}</h1></div>
+<form class="card" method="post" style="max-width:760px">{{ csrf() }}
+  <div class="form-grid">
+    <div class="full"><label class="f" for="n">Name</label><input id="n" name="name" value="{{ s.name or '' }}" required></div>
+    <div><label class="f" for="c">Contact person</label><input id="c" name="contact" value="{{ s.contact or '' }}"></div>
+    <div><label class="f" for="e">Email</label><input id="e" name="email" type="email" value="{{ s.email or '' }}"></div>
+    <div><label class="f" for="ph">Phone</label><input id="ph" name="phone" value="{{ s.phone or '' }}"></div>
+    <div><label class="f" for="lt">Lead time (days)</label><input id="lt" name="lead_time_days" type="number" min="0" max="365" value="{{ s.lead_time_days or 5 }}" required></div>
+    <div><label class="f" for="pf">Price index</label><input id="pf" name="price_factor" type="number" step="0.01" min="0.5" max="2" value="{{ s.price_factor or 1 }}">
+      <div class="hint">Their price relative to list cost (1.05 = 5% above). Used by the planner's simulated quote service.</div></div>
+  </div><div style="height:16px"></div>
+  <div class="actions"><button class="btn primary">Save</button><a class="btn" href="{{ url_for('suppliers') }}">Cancel</a></div>
+</form>
+{% endblock %}

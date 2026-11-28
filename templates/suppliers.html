@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_m.html" import csrf with context %}
+{% block title %}Suppliers{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Suppliers</h1><p class="sub">On-time rate is worked out from received POs: delivered on or before the expected date.</p></div>
+  {% if can('manager') %}<a class="btn primary" href="{{ url_for('supplier_form') }}">+ New supplier</a>{% endif %}</div>
+<div class="card"><div class="table-scroll"><table class="tbl">
+  <thead><tr><th>Supplier</th><th>Contact</th><th class="num">Lead time</th><th class="num">Price index</th><th class="num">Primary for</th><th class="num">Open POs</th><th class="num">On time</th><th></th></tr></thead>
+  <tbody>{% for s in rows %}
+    <tr style="{{ 'opacity:.55' if not s.active }}"><td><b>{{ s.name }}</b>{% if not s.active %} <span class="badge plain">inactive</span>{% endif %}</td>
+      <td>{{ s.contact or '—' }}<div class="sub">{{ s.email or '' }} {{ s.phone or '' }}</div></td>
+      <td class="num">{{ s.lead_time_days }} d</td><td class="num">{{ '%.2f'|format(s.price_factor) }}</td>
+      <td class="num">{{ s.primary_for }} products</td><td class="num">{{ s.open_pos }}</td>
+      <td class="num">{% if s.received_pos %}{{ (s.on_time / s.received_pos * 100)|round|int }}%<div class="sub">of {{ s.received_pos }}</div>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="num">{% if can('manager') %}<div class="actions" style="justify-content:flex-end"><a class="btn small" href="{{ url_for('supplier_form', sid=s.id) }}">Edit</a>
+        <form method="post" action="{{ url_for('supplier_toggle', sid=s.id) }}">{{ csrf() }}<button class="btn small">{{ 'Deactivate' if s.active else 'Activate' }}</button></form></div>{% endif %}</td></tr>
+  {% endfor %}</tbody></table></div></div>
+{% endblock %}

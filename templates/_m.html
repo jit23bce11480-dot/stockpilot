@@ -1,0 +1,8 @@
+{% macro health(h) -%}
+  <span class="badge b-{{ h }}">{{ {'ok': 'In stock', 'low': 'Low', 'out': 'Out of stock', 'excess': 'Overstocked'}[h] }}</span>
+{%- endmacro %}
+{% macro status(s) -%}<span class="badge b-{{ s }}">{{ s|capitalize }}</span>{%- endmacro %}
+{% macro csrf() -%}<input type="hidden" name="_csrf" value="{{ csrf_token() }}">{%- endmacro %}
+{% macro cover(p) -%}
+  {% if p.days_of_cover is none %}<span class="muted">no sales</span>{% else %}{{ p.days_of_cover }} d{% endif %}
+{%- endmacro %}

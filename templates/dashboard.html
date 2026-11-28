@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "_m.html" import health, cover with context %}
+{% block title %}Dashboard{% endblock %}
+{% block body %}
+<div class="page-head">
+  <div><h1>Good to see you, {{ user.name.split()[0] }}</h1><p class="sub">Here's where your inventory stands right now.</p></div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('sale_new') }}">Record a sale</a>
+    {% if can('manager') %}<a class="btn primary" href="{{ url_for('planner') }}">Run restock planner</a>{% endif %}
+  </div>
+</div>
+
+<div class="kpis">
+  <div class="kpi"><div class="label">Inventory value (at cost)</div><div class="value">{{ kpis.value|money }}</div><div class="foot">{{ "{:,}".format(kpis.units) }} units · {{ kpis.skus }} products</div></div>
+  {% set delta = ((kpis.revenue7 - kpis.revenue_prev7) / kpis.revenue_prev7 * 100) if kpis.revenue_prev7 else 0 %}
+  <div class="kpi"><div class="label">Revenue, last 7 days</div><div class="value">{{ kpis.revenue7|money }}</div>
+    <div class="foot"><span class="{{ 'up' if delta >= 0 else 'down' }}">{{ '▲' if delta >= 0 else '▼' }} {{ '%.1f'|format(delta|abs) }}%</span> vs the 7 days before</div></div>
+  <div class="kpi {{ 'alert' if kpis.out }}"><div class="label">Out of stock / low</div><div class="value">{{ kpis.out }} / {{ kpis.low }}</div><div class="foot">{{ kpis.stockout7 }} will run out within 7 days</div></div>
+  <div class="kpi"><div class="label">Open purchase orders</div><div class="value">{{ kpis.open_pos }}</div><div class="foot">{{ kpis.open_po_value|money }} incoming · {{ kpis.drafts }} draft{{ 's' if kpis.drafts != 1 }}</div></div>
+</div>
+
+<div class="grid g-main">
+  <div class="card">
+    <div class="page-head" style="margin-bottom:6px"><h2 style="margin:0">Revenue per day</h2><span class="muted small">last 30 days</span></div>
+    <div class="chart" data-chart="line" data-format="money" data-points='{{ chart_days|tojson }}' aria-label="Revenue per day, last 30 days"></div>
+  </div>
+  <div class="card">
+    <div class="page-head" style="margin-bottom:6px"><h2 style="margin:0">Stock value by category</h2></div>
+    <div class="chart" data-chart="hbar" data-format="money" data-points='{{ chart_cat|tojson }}' aria-label="Stock value by category"></div>
+  </div>
+</div>
+<div style="height:18px"></div>
+<div class="grid g-main">
+  <div class="card">
+    <div class="page-head" style="margin-bottom:8px">
+      <h2 style="margin:0">Needs attention</h2>
+      <a class="small" href="{{ url_for('products', health='low') }}">All low-stock products →</a>
+    </div>
+    {% if attention %}
+    <div class="table-scroll"><table class="tbl">
+      <thead><tr><th>Product</th><th>Status</th><th class="num">On hand</th><th class="num">On order</th><th class="num">Cover</th><th class="num">Suggested</th><th></th></tr></thead>
+      <tbody>{% for p in attention[:8] %}
+        <tr><td><a href="{{ url_for('product', pid=p.id) }}">{{ p.name }}</a><div class="sub">{{ p.sku }}</div></td>
+          <td>{{ health(p.health) }}</td><td class="num">{{ p.on_hand }}</td><td class="num">{{ p.on_order or '—' }}</td>
+          <td class="num">{{ cover(p) }}</td><td class="num">{{ p.suggest }}</td>
+          <td class="num">{% if can('manager') %}<a class="btn small" href="{{ url_for('po_new', product=p.id, qty=p.suggest) }}">Order</a>{% endif %}</td></tr>
+      {% endfor %}</tbody></table></div>
+    {% else %}<p class="empty">Nothing is low. Nice.</p>{% endif %}
+    {% if late %}<div class="flash error" style="margin:14px 0 0">{{ late|length }} purchase order{{ 's are' if late|length > 1 else ' is' }} overdue:
+      {% for o in late %}<a href="{{ url_for('po', po_id=o.id) }}">{{ po_no(o.id) }}</a> ({{ o.supplier }}){{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Recent activity</h2>
+    <ul class="list">{% for a in activity %}
+      <li><span><b>{{ a.user_name or 'System' }}</b> {{ a.action }} {{ a.entity|replace('_', ' ') }}{% if a.entity == 'purchase_order' %} <a href="{{ url_for('po', po_id=a.entity_id) }}">{{ po_no(a.entity_id) }}</a>{% elif a.entity_id %} #{{ a.entity_id }}{% endif %}<div class="small muted">{{ a.detail }}</div></span><span class="small muted">{{ a.ts|ago }}</span></li>
+    {% else %}<li class="muted">No activity yet.</li>{% endfor %}</ul>
+  </div>
+</div>
+{% endblock %}

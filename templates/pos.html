@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "_m.html" import status with context %}
+{% block title %}Purchase orders{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Purchase orders</h1><p class="sub">Draft → sent → received. Receiving a PO adds the stock to its location.</p></div>
+  {% if can('manager') %}<a class="btn primary" href="{{ url_for('po_new') }}">+ New purchase order</a>{% endif %}</div>
+<div class="tabs">{% for s, l in [('', 'All'), ('draft', 'Draft'), ('sent', 'Sent'), ('partial', 'Partially received'), ('received', 'Received'), ('cancelled', 'Cancelled')] %}
+  <a class="{{ 'on' if s == status }}" href="{{ url_for('pos', status=s) if s else url_for('pos') }}">{{ l }}{% if s and counts.get(s) %} <span class="muted">({{ counts[s] }})</span>{% endif %}</a>{% endfor %}</div>
+<div class="card"><div class="table-scroll"><table class="tbl">
+  <thead><tr><th>PO</th><th>Supplier</th><th>Status</th><th>Deliver to</th><th class="num">Lines</th><th class="num">Total</th><th>Created</th><th>Expected</th></tr></thead>
+  <tbody>{% for o in rows %}
+    <tr><td><a href="{{ url_for('po', po_id=o.id) }}"><b>{{ po_no(o.id) }}</b></a>{% if o.source == 'planner' %} <span class="badge b-planner plain">planner</span>{% endif %}</td>
+      <td>{{ o.supplier }}</td><td>{{ status(o.status) }}{% if o.status in ('sent', 'partial') and o.expected_at and o.expected_at < now %} <span class="badge b-late">late</span>{% endif %}</td>
+      <td>{{ o.location }}</td><td class="num">{{ o.lines }}</td><td class="num">{{ o.total|money }}</td><td class="small">{{ o.created_at|ago }}</td>
+      <td class="small">{{ o.expected_at|date if o.status in ('sent', 'partial') else '—' }}</td></tr>
+  {% else %}<tr><td colspan="8" class="empty">No purchase orders here.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

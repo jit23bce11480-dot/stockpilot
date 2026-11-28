@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_m.html" import csrf with context %}
+{% block title %}{{ 'New product' if new else 'Edit ' ~ p.name }}{% endblock %}
+{% block body %}
+<div class="page-head"><h1>{{ 'New product' if new else 'Edit ' ~ p.name }}</h1></div>
+<form class="card" method="post" style="max-width:760px">{{ csrf() }}
+  <div class="form-grid">
+    <div><label class="f" for="sku">SKU</label><input id="sku" name="sku" value="{{ p.sku or '' }}" required maxlength="40" style="text-transform:uppercase"></div>
+    <div><label class="f" for="name">Name</label><input id="name" name="name" value="{{ p.name or '' }}" required maxlength="150"></div>
+    <div><label class="f" for="category">Category</label><input id="category" name="category" list="cats" value="{{ p.category or '' }}" required>
+      <datalist id="cats">{% for c in cats %}<option value="{{ c }}">{% endfor %}</datalist></div>
+    <div><label class="f" for="unit">Unit</label><input id="unit" name="unit" value="{{ p.unit or 'ea' }}"></div>
+    <div><label class="f" for="cost">Unit cost ($)</label><input id="cost" name="cost" type="number" step="0.01" min="0" value="{{ p.cost or '' }}" required></div>
+    <div><label class="f" for="price">Selling price ($)</label><input id="price" name="price" type="number" step="0.01" min="0" value="{{ p.price or '' }}" required></div>
+    <div><label class="f" for="reorder_level">Reorder level</label><input id="reorder_level" name="reorder_level" type="number" min="0" value="{{ p.reorder_level if p.reorder_level is not none else '' }}" required>
+      <div class="hint">At or below this, the product counts as low and the planner reorders it.</div></div>
+    <div></div>
+    <div><label class="f" for="ps">Primary supplier</label><select id="ps" name="primary_supplier_id"><option value="">—</option>{% for s in suppliers %}<option value="{{ s.id }}" {{ 'selected' if s.id|string == p.primary_supplier_id|string }}>{{ s.name }}</option>{% endfor %}</select></div>
+    <div><label class="f" for="bs">Backup supplier</label><select id="bs" name="backup_supplier_id"><option value="">—</option>{% for s in suppliers %}<option value="{{ s.id }}" {{ 'selected' if s.id|string == p.backup_supplier_id|string }}>{{ s.name }}</option>{% endfor %}</select>
+      <div class="hint">The planner falls back to this one when the primary is down.</div></div>
+  </div>
+  <div style="height:16px"></div>
+  <div class="actions"><button class="btn primary">{{ 'Create product' if new else 'Save changes' }}</button><a class="btn" href="{{ url_for('products') }}">Cancel</a></div>
+</form>
+{% endblock %}

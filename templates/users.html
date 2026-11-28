@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_m.html" import csrf with context %}
+{% block title %}Users{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Users</h1><p class="sub">Staff record sales, transfers and deliveries. Managers also run the planner and manage products, suppliers and POs. Admins also manage users.</p></div></div>
+<div class="grid g-main">
+  <div class="card"><div class="table-scroll"><table class="tbl"><thead><tr><th>Name</th><th>Username</th><th>Role</th></tr></thead>
+    <tbody>{% for u in rows %}<tr><td>{{ u.name }}</td><td class="mono">{{ u.username }}</td><td>
+      {% if u.id == user.id %}{{ u.role|capitalize }} <span class="muted small">(you)</span>{% else %}
+      <form method="post" action="{{ url_for('user_role', uid=u.id) }}" style="display:flex;gap:6px">{{ csrf() }}<select name="role" style="width:auto">{% for r in ['staff', 'manager', 'admin'] %}<option {{ 'selected' if r == u.role }}>{{ r }}</option>{% endfor %}</select><button class="btn small">Save</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>
+  <div class="stack">
+    <form class="card" method="post">{{ csrf() }}<h2>Add a user</h2>
+      <label class="f">Name</label><input name="name" required><div style="height:8px"></div>
+      <label class="f">Username</label><input name="username" required autocomplete="off"><div style="height:8px"></div>
+      <label class="f">Password</label><input name="password" type="password" minlength="8" required autocomplete="new-password"><div style="height:8px"></div>
+      <label class="f">Role</label><select name="role"><option>staff</option><option>manager</option><option>admin</option></select><div style="height:12px"></div>
+      <button class="btn primary">Add user</button></form>
+    <form class="card" method="post" action="{{ url_for('reset_demo') }}" onsubmit="return confirm('Delete ALL data and restore the demo data set?')">{{ csrf() }}
+      <h2>Reset demo data</h2><p class="small muted">Wipes every product, order, sale, run and user, then restores the original demo data.</p><button class="btn danger">Reset everything</button></form>
+  </div>
+</div>
+{% endblock %}

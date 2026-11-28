@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Activity{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Activity</h1><p class="sub">Who did what, and every stock movement. Movements are append-only and never edited.</p></div></div>
+<div class="grid g2">
+  <div class="card"><h2>Audit log</h2><ul class="list">{% for a in audit %}
+    <li><span><b>{{ a.user_name or 'System' }}</b> {{ a.action }} {{ a.entity|replace('_', ' ') }}{% if a.entity_id %}
+      {% if a.entity == 'purchase_order' %}<a href="{{ url_for('po', po_id=a.entity_id) }}">{{ po_no(a.entity_id) }}</a>{% elif a.entity == 'product' %}<a href="{{ url_for('product', pid=a.entity_id) }}">#{{ a.entity_id }}</a>{% elif a.entity == 'sale' %}<a href="{{ url_for('sale', sid=a.entity_id) }}">{{ so_no(a.entity_id) }}</a>{% elif a.entity == 'restock_run' %}<a href="{{ url_for('planner') }}#run={{ a.entity_id }}">#{{ a.entity_id }}</a>{% else %}#{{ a.entity_id }}{% endif %}{% endif %}
+      {% if a.detail %}<div class="small muted">{{ a.detail }}</div>{% endif %}</span><span class="small muted" style="white-space:nowrap">{{ a.ts|ago }}</span></li>
+  {% else %}<li class="muted">Nothing yet.</li>{% endfor %}</ul></div>
+  <div class="card"><h2>Stock movements</h2><div class="table-scroll"><table class="tbl">
+    <thead><tr><th>When</th><th>Product</th><th>Type</th><th class="mono">Loc</th><th class="num">Change</th><th>By</th></tr></thead>
+    <tbody>{% for m in moves %}<tr><td class="small" style="white-space:nowrap">{{ m.ts|ago }}</td><td><a href="{{ url_for('product', pid=m.product_id) }}">{{ m.name }}</a></td>
+      <td class="small">{{ m.kind|replace('_', ' ') }}</td><td class="mono small">{{ m.loc }}</td><td class="num {{ 'up' if m.qty_delta > 0 else 'down' }}">{{ '%+d'|format(m.qty_delta) }}</td><td class="small">{{ m.user_name or '—' }}</td></tr>
+    {% endfor %}</tbody></table></div></div>
+</div>
+{% endblock %}

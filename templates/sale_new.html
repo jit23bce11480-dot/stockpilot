@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "_m.html" import csrf with context %}
+{% block title %}Record a sale{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Record a sale</h1><p class="sub">Stock is checked and deducted in one transaction. If any line is short, nothing is saved.</p></div></div>
+<form class="card" method="post">{{ csrf() }}
+  <div class="form-grid" style="max-width:760px">
+    <div><label class="f" for="loc">Sold from</label><select id="loc" name="location_id">{% for l in locations %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select></div>
+    <div><label class="f" for="cust">Customer (optional)</label><input id="cust" name="customer" placeholder="Walk-in"></div>
+  </div>
+  <h3>Items</h3>
+  <div class="table-scroll"><table class="tbl" id="lines">
+    <thead><tr><th style="min-width:220px">Product</th><th class="num">Available here</th><th class="num" style="width:110px">Qty</th><th class="num">Price</th><th class="num">Line total</th><th style="width:40px"></th></tr></thead>
+    <tbody></tbody><tfoot><tr><td><button type="button" class="btn small" id="add">+ Add item</button></td><td></td><td></td><td class="num">Total</td><td class="num" id="total">$0.00</td><td></td></tr></tfoot></table></div>
+  <div style="height:14px"></div>
+  <div class="actions"><button class="btn primary">Record sale</button><a class="btn" href="{{ url_for('sales') }}">Cancel</a></div>
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+const CATALOG = {{ catalog|tojson }}, STOCK = {{ stock|tojson }};
+const tbody = document.querySelector("#lines tbody"), locSel = document.querySelector("#loc");
+const money = (n) => "$" + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const avail = (pid) => (STOCK[pid] || {})[locSel.value] || 0;
+function addLine() {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td><select name="product_id" required><option value="">Choose…</option>${CATALOG.map((p) => `<option value="${p.id}">${p.name.replace(/</g, "&lt;")} (${p.sku})</option>`).join("")}</select></td>
+    <td class="num av">—</td><td><input name="qty" type="number" min="1" value="1" required class="num"></td><td class="num pr">—</td><td class="num lt">$0.00</td>
+    <td><button type="button" class="btn small" aria-label="Remove item">✕</button></td>`;
+  tr.querySelector("button").addEventListener("click", () => { tr.remove(); recalc(); });
+  tr.addEventListener("input", recalc); tr.addEventListener("change", recalc);
+  tbody.appendChild(tr); recalc();
+}
+function recalc() {
+  let t = 0;
+  tbody.querySelectorAll("tr").forEach((tr) => {
+    const pid = tr.querySelector("select").value, p = CATALOG.find((c) => String(c.id) === pid);
+    const q = +tr.querySelector("[name=qty]").value || 0;
+    const a = pid ? avail(pid) : null;
+    const av = tr.querySelector(".av"); av.textContent = a === null ? "—" : a; av.style.color = a !== null && q > a ? "var(--bad)" : "";
+    tr.querySelector(".pr").textContent = p ? money(p.price) : "—";
+    const v = p ? p.price * q : 0; tr.querySelector(".lt").textContent = money(v); t += v;
+  });
+  document.querySelector("#total").textContent = money(t);
+}
+locSel.addEventListener("change", recalc);
+document.querySelector("#add").addEventListener("click", addLine);
+addLine();
+</script>
+{% endblock %}

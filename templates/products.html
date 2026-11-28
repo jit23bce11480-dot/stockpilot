@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "_m.html" import health, cover, csrf with context %}
+{% block title %}Products{% endblock %}
+{% block body %}
+<div class="page-head">
+  <div><h1>Products</h1><p class="sub">{{ rows|length }} shown. Stock is the total across all locations.</p></div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('products_csv') }}">Export CSV</a>
+    {% if can('manager') %}
+    <details style="position:relative"><summary class="btn">Import CSV</summary>
+      <form class="card" method="post" enctype="multipart/form-data" action="{{ url_for('products_import') }}" style="position:absolute;right:0;top:40px;z-index:5;width:300px">
+        {{ csrf() }}<p class="small muted" style="margin-top:0">Columns: sku, name, category, cost, price, reorder_level (unit optional). Existing SKUs are updated. If any row is bad, nothing is imported.</p>
+        <input type="file" name="file" accept=".csv,text/csv" required><div style="height:8px"></div><button class="btn primary">Import</button>
+      </form></details>
+    <a class="btn primary" href="{{ url_for('product_new') }}">+ New product</a>
+    {% endif %}
+  </div>
+</div>
+<div class="card">
+  <form class="filters" method="get">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search name or SKU…" aria-label="Search">
+    <select name="category" aria-label="Category" onchange="this.form.submit()"><option value="">All categories</option>{% for c in cats %}<option {{ 'selected' if c == cat }}>{{ c }}</option>{% endfor %}</select>
+    <select name="health" aria-label="Stock status" onchange="this.form.submit()">
+      {% for v, l in [('', 'Any status'), ('out', 'Out of stock'), ('low', 'Low'), ('ok', 'In stock'), ('excess', 'Overstocked')] %}<option value="{{ v }}" {{ 'selected' if v == health }}>{{ l }}</option>{% endfor %}</select>
+    <select name="sort" aria-label="Sort" onchange="this.form.submit()">
+      {% for v, l in [('name', 'Sort: name'), ('cover', 'Sort: days of cover'), ('stock', 'Sort: stock'), ('value', 'Sort: value')] %}<option value="{{ v }}" {{ 'selected' if v == sort }}>{{ l }}</option>{% endfor %}</select>
+    <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="archived" value="1" {{ 'checked' if show_archived }} onchange="this.form.submit()"> archived</label>
+    <button class="btn">Filter</button>
+  </form>
+  <div class="table-scroll"><table class="tbl">
+    <thead><tr><th>Product</th><th>Category</th><th>Status</th><th class="num">On hand</th><th class="num">On order</th><th class="num">Sells/day</th><th class="num">Cover</th><th class="num">Value</th><th>Primary supplier</th></tr></thead>
+    <tbody>
+    {% for p in rows %}
+      <tr><td><a href="{{ url_for('product', pid=p.id) }}"><b>{{ p.name }}</b></a>{% if not p.active %} <span class="badge plain">archived</span>{% endif %}<div class="sub mono">{{ p.sku }}</div></td>
+        <td>{{ p.category }}</td><td>{{ health(p.health) }}</td>
+        <td class="num">{{ p.on_hand }}<div class="meter {{ p.health }}" title="vs reorder level {{ p.reorder_level }}"><i style="width:{{ [100, (p.on_hand / (p.reorder_level * 3 or 1) * 100)]|min }}%"></i></div></td>
+        <td class="num">{{ p.on_order or '—' }}</td><td class="num">{{ p.daily_demand }}</td><td class="num">{{ cover(p) }}</td>
+        <td class="num">{{ p.value|money }}</td><td>{{ p.supplier or '—' }}</td></tr>
+    {% else %}<tr><td colspan="9" class="empty">No products match these filters.</td></tr>{% endfor %}
+    </tbody></table></div>
+</div>
+{% endblock %}
