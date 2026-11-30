@@ -31,9 +31,11 @@
     <div class="sep">Insight</div>
     {{ nav('reports', 'Reports', '<path d="M3 3v18h18M7 15l4-4 3 3 6-6"/>', 'reports') }}
     {{ nav('activity', 'Activity', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>', 'activity') }}
-    {% if can('admin') %}{{ nav('users', 'Users', '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8"/>', 'users') }}{% endif %}
+    <div class="sep">Workspace</div>
+    {{ nav('settings', 'Settings', '<path d="M12 15a3 3 0 100-6 3 3 0 000 6z"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/>', 'settings') }}
+    {% if can('admin') %}{{ nav('users', 'Team', '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8"/>', 'users') }}{% endif %}
     <div class="me">
-      <b>{{ user.name }}</b><span class="muted">{{ user.role|capitalize }}</span>
+      <b>{{ user.name }}</b><span class="muted">{{ user.role|capitalize }} · {{ user.org_name }}</span>
       <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button>Sign out</button></form>
     </div>
   </aside>
@@ -41,6 +43,9 @@
     {% with msgs = get_flashed_messages(with_categories=true) %}
       {% for cat, m in msgs %}<div class="flash {{ cat }}" role="status">{{ m }}</div>{% endfor %}
     {% endwith %}
+    {% if is_demo %}<div class="flash demo">You're in the <b>shared demo</b>: anyone can see and change this data. <a href="{{ url_for('signup') }}"><b>Create your own free workspace</b></a> for real use.</div>
+    {% elif user.email and mail_on and not user.email_verified %}<form method="post" action="{{ url_for('resend_verification') }}" class="flash demo">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">Please confirm your email: we sent a link to <b>{{ user.email }}</b>. <button class="linkbtn">Send it again</button></form>{% endif %}
     {% block body %}{% endblock %}
   </main>
 </div>

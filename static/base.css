@@ -161,3 +161,7 @@ input[type=checkbox], input[type=radio] { width: auto; }
 }
 .list li > span:last-child { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }
+.flash.demo { background: var(--accent-soft); color: var(--ink); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+.linkbtn { all: unset; cursor: pointer; color: var(--accent); text-decoration: underline; font-weight: 600; }
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }

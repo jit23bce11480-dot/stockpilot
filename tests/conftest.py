@@ -12,6 +12,8 @@ import pytest  # noqa: E402
 import app as app_module  # noqa: E402  (initialises the DB and starts the reaper)
 import db  # noqa: E402
 
+app_module.app.config["TESTING"] = True  # disables rate limits unless a test turns them on
+
 
 @pytest.fixture
 def client():

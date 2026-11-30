@@ -7,7 +7,9 @@
     <h1>{{ po_no(o.id) }} {{ status(o.status) }}{% if o.source == 'planner' %} <span class="badge b-planner plain">from restock run #{{ o.run_id }}</span>{% endif %}</h1>
     <p class="sub">{{ o.supplier }} → {{ o.location }}</p></div>
   <div class="actions">
-    {% if can('manager') and o.status == 'draft' %}<form method="post" action="{{ url_for('po_action', po_id=o.id, action='send') }}">{{ csrf() }}<button class="btn primary">Send to supplier</button></form>{% endif %}
+    {% if can('manager') and o.status == 'draft' %}<form method="post" action="{{ url_for('po_action', po_id=o.id, action='send') }}" class="actions">{{ csrf() }}
+      {% if o.email and mail_on and not is_demo %}<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="email" value="1" checked> Email it to {{ o.email }}</label>{% endif %}
+      <button class="btn primary">Mark as sent</button></form>{% endif %}
     {% if can('manager') and o.status in ('draft', 'sent') %}<form method="post" action="{{ url_for('po_action', po_id=o.id, action='cancel') }}" onsubmit="return confirm('Cancel this purchase order?')">{{ csrf() }}<button class="btn danger">Cancel order</button></form>{% endif %}
     {% if o.source == 'planner' %}<a class="btn" href="{{ url_for('planner') }}#run={{ o.run_id }}">See how it was planned</a>{% endif %}
   </div>
@@ -30,7 +32,7 @@
     <div class="card"><h2>Details</h2><dl class="dl">
       <dt>Supplier</dt><dd>{{ o.supplier }}{% if o.email %}<div class="small"><a href="mailto:{{ o.email }}">{{ o.email }}</a></div>{% endif %}</dd>
       <dt>Created</dt><dd>{{ o.created_at|date }} by {{ o.creator or 'system' }}</dd>
-      <dt>Sent</dt><dd>{{ o.sent_at|date }}</dd>
+      <dt>Sent</dt><dd>{{ o.sent_at|date }}{% if o.emailed_at %} <span class="small muted">· emailed</span>{% endif %}</dd>
       <dt>Expected</dt><dd>{{ o.expected_at|date }}{% if o.status in ('sent', 'partial') and o.expected_at and o.expected_at < now %} <span class="badge b-late">late</span>{% endif %}</dd>
       <dt>Closed</dt><dd>{{ o.closed_at|date }}</dd>
       {% if o.notes %}<dt>Notes</dt><dd>{{ o.notes }}</dd>{% endif %}</dl></div>

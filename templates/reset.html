@@ -1,0 +1,14 @@
+{% extends "_auth_layout.html" %}
+{% block title %}Choose a new password{% endblock %}
+{% block body %}
+<form class="card" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <h2>Choose a new password</h2>
+  <p class="muted small" style="margin-top:-4px">For {{ u.email }}</p>
+  <label class="f" for="p">New password</label><input id="p" name="password" type="password" minlength="8" autocomplete="new-password" required>
+  <div style="height:10px"></div>
+  <label class="f" for="c">Type it again</label><input id="c" name="confirm" type="password" minlength="8" autocomplete="new-password" required>
+  <div style="height:14px"></div>
+  <button class="btn primary" style="width:100%;justify-content:center">Save password and sign in</button>
+</form>
+{% endblock %}

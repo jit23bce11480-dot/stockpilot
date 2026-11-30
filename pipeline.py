@@ -29,9 +29,11 @@ class SimulatedCrash(BaseException):
 
 def snapshot(ctx):
     with db.tx() as c:  # one transaction = one consistent picture
-        products = inventory.product_rows(c)
-        suppliers = c.query("SELECT * FROM suppliers WHERE active = 1")
-        main = c.one("SELECT id FROM locations WHERE code = 'MAIN'")
+        products = inventory.product_rows(ctx.org_id, c)
+        suppliers = c.query("SELECT * FROM suppliers WHERE org_id = ? AND active = 1", (ctx.org_id,))
+        main = c.one("SELECT id FROM locations WHERE org_id = ? ORDER BY id LIMIT 1", (ctx.org_id,))
+    if not main:
+        raise StepFailed("This workspace has no locations yet. Add one in Settings")
     keep = ("id", "sku", "name", "category", "cost", "reorder_level", "primary_supplier_id",
             "backup_supplier_id", "on_hand", "on_order", "history")
     rows = [{k: p[k] for k in keep} for p in products]
@@ -161,7 +163,7 @@ def draft_po(ctx):
     po_ids = []
     with db.tx() as c:  # all POs or none
         for supplier_id, lines in sorted(by_supplier.items()):
-            po_id, created = inventory.create_po(c, ctx.user_id, supplier_id, deliver_to, lines,
+            po_id, created = inventory.create_po(c, ctx.org_id, ctx.user_id, supplier_id, deliver_to, lines,
                                                  notes=f"Drafted by restock run #{ctx.run_id}",
                                                  source="planner", run_id=ctx.run_id)
             new += created

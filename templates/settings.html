@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_m.html" import csrf with context %}
+{% block title %}Settings{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Settings</h1><p class="sub">{{ user.org_name }}</p></div></div>
+<div class="grid g2">
+  <div class="stack">
+    <form class="card" method="post">{{ csrf() }}<input type="hidden" name="action" value="profile"><h2>Your profile</h2>
+      <label class="f">Name</label><input name="name" value="{{ user.name }}" required maxlength="80">
+      <p class="small muted">Signed in as <b>{{ user.email or user.username }}</b>
+        {% if user.email and mail_on %}{% if user.email_verified %} · <span class="up">email confirmed</span>{% else %} · <span class="down">email not confirmed</span>{% endif %}{% endif %}</p>
+      <button class="btn">Save</button></form>
+    <form class="card" method="post">{{ csrf() }}<input type="hidden" name="action" value="password"><h2>Change password</h2>
+      <label class="f">Current password</label><input name="current" type="password" autocomplete="current-password" required><div style="height:8px"></div>
+      <label class="f">New password</label><input name="new" type="password" minlength="8" autocomplete="new-password" required>
+      <div class="hint">Changing it signs you out on every other device.</div><div style="height:10px"></div>
+      <button class="btn">Change password</button></form>
+    {% if can('admin') %}
+    <form class="card" method="post">{{ csrf() }}<input type="hidden" name="action" value="workspace"><h2>Workspace</h2>
+      <label class="f">Workspace name</label><input name="org_name" value="{{ user.org_name }}" maxlength="80" {{ 'disabled' if is_demo }}><div style="height:10px"></div>
+      <button class="btn" {{ 'disabled' if is_demo }}>Rename</button></form>
+    {% endif %}
+  </div>
+  <div class="stack">
+    <div class="card" id="locations"><h2>Locations</h2>
+      <p class="small muted" style="margin-top:-4px">Planner purchase orders are delivered to your first location.</p>
+      <ul class="list">{% for l in locations %}
+        <li>{% if can('manager') %}
+          <form method="post" class="inline-form" style="width:100%">{{ csrf() }}<input type="hidden" name="action" value="location"><input type="hidden" name="loc_id" value="{{ l.id }}">
+            <div style="flex:0 0 90px"><input name="code" value="{{ l.code }}" maxlength="12" aria-label="Code" class="mono"></div>
+            <div><input name="loc_name" value="{{ l.name }}" maxlength="80" aria-label="Name"></div>
+            <span class="small muted" style="align-self:center">{{ l.units }} units</span><button class="btn small">Save</button></form>
+        {% else %}<span>{{ l.name }} <span class="mono small muted">{{ l.code }}</span></span><span class="small muted">{{ l.units }} units</span>{% endif %}</li>
+      {% endfor %}</ul>
+      {% if can('manager') %}<h3>Add a location</h3>
+      <form method="post" class="inline-form">{{ csrf() }}<input type="hidden" name="action" value="location">
+        <div style="flex:0 0 90px"><label class="f">Code</label><input name="code" maxlength="12" placeholder="WH2" class="mono" required></div>
+        <div><label class="f">Name</label><input name="loc_name" maxlength="80" placeholder="Second warehouse" required></div>
+        <button class="btn">Add</button></form>{% endif %}
+    </div>
+    {% if can('admin') %}
+    <div class="card"><h2>Email</h2>
+      {% if mail_backend %}<p><span class="badge b-ok">On</span> Sending through <b>{{ 'Brevo' if mail_backend == 'brevo' else 'SMTP' }}</b>. Sign-up confirmations, password resets, invites and purchase orders are emailed.</p>
+      {% else %}<p><span class="badge b-low">Off</span> This server has no email settings, so:</p>
+        <ul class="small muted"><li>invites give you a link to send yourself</li><li>"forgot password" doesn't work, so admins set new passwords on the Users page</li><li>purchase orders aren't emailed to suppliers</li></ul>
+        <p class="small muted">To switch it on, the person hosting StockPilot adds <code>BREVO_API_KEY</code> and <code>MAIL_FROM</code> (or SMTP settings) to the server's environment variables. See the README.</p>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

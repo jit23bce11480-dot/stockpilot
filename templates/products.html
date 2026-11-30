@@ -9,7 +9,7 @@
     {% if can('manager') %}
     <details style="position:relative"><summary class="btn">Import CSV</summary>
       <form class="card" method="post" enctype="multipart/form-data" action="{{ url_for('products_import') }}" style="position:absolute;right:0;top:40px;z-index:5;width:300px">
-        {{ csrf() }}<p class="small muted" style="margin-top:0">Columns: sku, name, category, cost, price, reorder_level (unit optional). Existing SKUs are updated. If any row is bad, nothing is imported.</p>
+        {{ csrf() }}<p class="small muted" style="margin-top:0">Columns: sku, name, category, cost, price, reorder_level (unit optional). Optional: unit, opening_stock. Existing SKUs are updated. If any row is bad, nothing is imported. <a href="{{ url_for('products_template') }}">Template</a></p>
         <input type="file" name="file" accept=".csv,text/csv" required><div style="height:8px"></div><button class="btn primary">Import</button>
       </form></details>
     <a class="btn primary" href="{{ url_for('product_new') }}">+ New product</a>

@@ -1,0 +1,13 @@
+{% extends "_auth_layout.html" %}
+{% block title %}Reset your password{% endblock %}
+{% block body %}
+<form class="card" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <h2>Reset your password</h2>
+  <p class="muted small" style="margin-top:-4px">Enter your account's email and we'll send you a link to choose a new password.</p>
+  <label class="f" for="e">Email</label><input id="e" name="email" type="email" autocomplete="email" required>
+  <div style="height:14px"></div>
+  <button class="btn primary" style="width:100%;justify-content:center">Send reset link</button>
+  <p class="small muted" style="margin:14px 0 0;text-align:center"><a href="{{ url_for('login') }}">Back to sign in</a></p>
+</form>
+{% endblock %}

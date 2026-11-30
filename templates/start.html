@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_m.html" import csrf with context %}
+{% block title %}Get started{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Set up {{ user.org_name }}</h1><p class="sub">Four steps to your first automatic restock plan. Do them in any order.</p></div></div>
+<div class="grid g2">
+  {% set steps = [
+    ('Add your locations', 'Warehouses, stores or shelves you keep stock in. You have ' ~ counts.locations ~ '.', url_for('settings') ~ '#locations', 'Manage locations', counts.locations > 0, 'manager'),
+    ('Add suppliers', 'Who you buy from, and how many days they take to deliver. The planner uses the lead time.', url_for('supplier_form'), 'Add a supplier', counts.suppliers > 0, 'manager'),
+    ('Add products', 'One at a time with opening stock, or many at once with a CSV import.', url_for('product_new'), 'Add a product', counts.products > 0, 'manager'),
+    ('Invite your team', 'Staff record sales and deliveries; managers run the planner and buy stock.', url_for('users'), 'Invite people', counts.users > 1, 'admin'),
+  ] %}
+  {% for title, text, href, cta, done, role in steps %}
+  <div class="card"><div class="row-between"><h2 style="margin:0">{{ loop.index }}. {{ title }}</h2>{% if done %}<span class="badge b-ok">Done</span>{% endif %}</div>
+    <p class="muted">{{ text }}</p>{% if can(role) %}<a class="btn {{ '' if done else 'primary' }}" href="{{ href }}">{{ cta }}</a>{% else %}<span class="small muted">Needs the {{ role }} role.</span>{% endif %}</div>
+  {% endfor %}
+</div>
+<div style="height:18px"></div>
+<div class="grid g2">
+  <div class="card"><h2>Import products from a spreadsheet</h2>
+    <p class="muted small">Columns: <code>sku, name, category, cost, price, reorder_level</code>, plus optional <code>unit</code> and <code>opening_stock</code> (which goes into your first location).
+      <a href="{{ url_for('products_template') }}">Download the template</a>.</p>
+    {% if can('manager') %}<form method="post" enctype="multipart/form-data" action="{{ url_for('products_import') }}" class="inline-form">{{ csrf() }}
+      <div><input type="file" name="file" accept=".csv,text/csv" required></div><button class="btn">Import CSV</button></form>{% endif %}</div>
+  {% if counts.products == 0 and can('admin') %}
+  <div class="card"><h2>Just exploring?</h2><p class="muted small">Fill this workspace with a sample business (14 products, 10 suppliers, 90 days of sales) to try every feature. You can archive the sample products later.</p>
+    <form method="post" action="{{ url_for('load_sample_data') }}">{{ csrf() }}<button class="btn">Add sample data</button></form></div>
+  {% endif %}
+</div>
+{% endblock %}

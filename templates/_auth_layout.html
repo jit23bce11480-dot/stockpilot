@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · {{ APP_NAME }}</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><path d='M8 12l8-4 8 4v9l-8 4-8-4z M8 12l8 4 8-4M16 16v9' fill='none' stroke='white' stroke-width='2.2' stroke-linejoin='round'/></svg>">
+  <link rel="stylesheet" href="{{ url_for('static', filename='base.css') }}">
+</head>
+<body>
+<div class="login-wrap">
+  <div class="login" style="max-width:{% block width %}400px{% endblock %}">
+    <a href="{{ url_for('login') }}" style="display:flex;align-items:center;gap:10px;margin-bottom:18px;color:inherit;text-decoration:none">
+      <svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563eb"/><path d="M8 12l8-4 8 4v9l-8 4-8-4z M8 12l8 4 8-4M16 16v9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></svg>
+      <div><h1>{{ APP_NAME }}</h1><div class="muted small">Inventory that restocks itself, and shows how.</div></div>
+    </a>
+    {% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}<div class="flash {{ cat }}" role="status">{{ m }}</div>{% endfor %}{% endwith %}
+    {% block body %}{% endblock %}
+  </div>
+</div>
+</body>
+</html>

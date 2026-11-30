@@ -1,39 +1,26 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign in · {{ APP_NAME }}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='base.css') }}">
-</head>
-<body>
-<div class="login-wrap">
-  <div class="login">
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px">
-      <svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563eb"/><path d="M8 12l8-4 8 4v9l-8 4-8-4z M8 12l8 4 8-4M16 16v9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></svg>
-      <div><h1>{{ APP_NAME }}</h1><div class="muted small">Inventory that restocks itself, and shows how.</div></div>
-    </div>
-    {% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}{% endwith %}
-    <div class="card">
-      <form method="post">
-        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-        <label class="f" for="u">Username</label><input id="u" name="username" autocomplete="username" required>
-        <div style="height:10px"></div>
-        <label class="f" for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-        <div style="height:14px"></div>
-        <button class="btn primary" style="width:100%;justify-content:center">Sign in</button>
-      </form>
-    </div>
-    <div class="card">
-      <h2>Try the demo</h2>
-      <p class="muted small" style="margin-top:-4px">Each role sees different actions. Anyone can reset the data from an admin account.</p>
-      <div class="demo-btns">
-        {% for u, name, pw, role in demo %}
-        <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="username" value="{{ u }}"><input type="hidden" name="password" value="{{ pw }}">
-          <button class="btn"><span><b>{{ role|capitalize }}</b> · {{ name }}</span><span class="muted mono small">{{ u }} / {{ pw }}</span></button></form>
-        {% endfor %}
-      </div>
-    </div>
+{% extends "_auth_layout.html" %}
+{% block title %}Sign in{% endblock %}
+{% block body %}
+<div class="card">
+  <form method="post">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label class="f" for="u">Email or username</label><input id="u" name="username" autocomplete="username" required>
+    <div style="height:10px"></div>
+    <div class="row-between"><label class="f" for="p">Password</label><a class="small" href="{{ url_for('forgot') }}">Forgot password?</a></div>
+    <input id="p" name="password" type="password" autocomplete="current-password" required>
+    <div style="height:14px"></div>
+    <button class="btn primary" style="width:100%;justify-content:center">Sign in</button>
+  </form>
+  <p class="small muted" style="margin:14px 0 0;text-align:center">New here? <a href="{{ url_for('signup') }}"><b>Create a free workspace</b></a></p>
+</div>
+<div class="card">
+  <h2>Or look around the demo</h2>
+  <p class="muted small" style="margin-top:-4px">A shared sample business that everyone can see and change. Use your own workspace for real data.</p>
+  <div class="demo-btns">
+    {% for u, name, pw, role in demo %}
+    <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="username" value="{{ u }}"><input type="hidden" name="password" value="{{ pw }}">
+      <button class="btn"><span><b>{{ role|capitalize }}</b> · {{ name }}</span><span class="muted mono small">{{ u }} / {{ pw }}</span></button></form>
+    {% endfor %}
   </div>
 </div>
-</body>
-</html>
+{% endblock %}

@@ -21,7 +21,8 @@ API fails or the worker crashes halfway through.
 | **Suppliers** | Lead times, contacts, primary and backup supplier per product, on-time delivery rate |
 | **Restock planner** | Demand forecast (EWMA + 7-day mean) → reorder picks → supplier quotes with retries, circuit breaker and fallback → draft POs, all shown live |
 | **Reports** | Valuation by category and location, ABC analysis, gross margin, stock turns, slow movers |
-| **Users & roles** | Staff / manager / admin, hashed passwords, CSRF protection, audit log of who did what |
+| **Accounts & workspaces** | Anyone can sign up and gets a private workspace (empty, or pre-filled with sample data). Email confirmation, "forgot password", invite teammates by email, staff / manager / admin roles |
+| **Security** | Every query is scoped to the signed-in workspace, hashed passwords, CSRF protection, rate-limited sign-in/sign-up, single-use expiring email links, sign-out-everywhere on password change, audit log |
 
 ## Run it
 
@@ -35,11 +36,40 @@ without it. Add a `SESSION_SECRET` secret so sign-ins survive restarts. Publish 
 ```bash
 pip install -r requirements.txt
 python app.py            # http://localhost:5000
-python -m pytest -q      # 12 tests: inventory rules, roles, CSRF, planner crash recovery
+python -m pytest -q      # 21 tests: inventory rules, roles, CSRF, workspace isolation, sign-up,
+                         # password reset, invites, planner crash recovery
 ```
 
-Demo logins: `admin / admin123`, `manager / manager123`, `staff / staff123`. They're also
-one-click buttons on the sign-in page.
+Create your own workspace at `/signup`, or use the shared demo: `admin / admin123`,
+`manager / manager123`, `staff / staff123` (also one-click buttons on the sign-in page).
+
+## Accounts and email
+
+* **Sign up** at `/signup`. Each sign-up creates its own private workspace, and the person signing up becomes its admin.
+  They can start empty (a getting-started checklist walks them through locations, suppliers, products and team)
+  or tick "Start with sample data".
+* **Put data in:** add products one by one with opening stock, or import a CSV (`/products-template.csv` gives the
+  format). Add suppliers, extra locations (Settings), then record sales and purchase orders.
+* **Team:** admins invite people by email from **Team**, choosing their role. Invite links last 7 days.
+* **The shared demo** (the one-click buttons on the sign-in page) stays separate. Invites and emails are switched off
+  there, and only it can be reset.
+
+### Turning on email (optional, free)
+
+Without email settings everything still works: invites show a link to copy, and admins set new passwords for
+people who forget theirs. To send real emails (confirmations, password resets, invites, purchase orders to
+suppliers), add **one** of these to the host's environment variables:
+
+**Brevo** (free 300 emails/day, works on Render's free tier):
+1. Sign up at brevo.com and verify your sender email under *Senders, Domains & Dedicated IPs*.
+2. Create an API key under *SMTP & API → API Keys*.
+3. Set `BREVO_API_KEY` = the key, and `MAIL_FROM` = `StockPilot <the-email-you-verified>`.
+
+**Any SMTP server** (e.g. Gmail with an app password): set `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USER`,
+`SMTP_PASSWORD` and `MAIL_FROM`. Some free hosts block SMTP ports, which is why Brevo's HTTP API is the default
+suggestion.
+
+`/healthz` reports `"mail": "brevo" | "smtp" | "off"` so you can check it worked.
 
 ## How the planner survives failure
 
@@ -60,7 +90,10 @@ planner page.
 ## Code map
 
 ```
-app.py            routes, auth, roles, CSRF, SSE stream
+app.py            routes for inventory, POs, sales, reports, planner API + SSE stream
+accounts.py       sign-up, sign-in, email confirmation, password reset, invites, settings, team
+auth.py           sessions, roles, CSRF, rate limits, signed email-link tokens
+mailer.py         outgoing email via Brevo or SMTP (logs instead when not configured)
 inventory.py      stock movements, sales, POs, receiving, forecasting
 pipeline.py       the six planner steps (each returns a checkpoint)
 runner.py         leases, heartbeats, reaper, retries, fencing, resume

@@ -1,0 +1,15 @@
+{% extends "_auth_layout.html" %}
+{% block title %}Join {{ inv.org_name }}{% endblock %}
+{% block body %}
+<form class="card" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <h2>Join {{ inv.org_name }}</h2>
+  <p class="muted small" style="margin-top:-4px">You've been invited as a <b>{{ inv.role }}</b>. You'll sign in with <b>{{ inv.email }}</b>.</p>
+  <label class="f" for="n">Your name</label><input id="n" name="name" autocomplete="name" required maxlength="80">
+  <div style="height:10px"></div>
+  <label class="f" for="p">Choose a password</label><input id="p" name="password" type="password" minlength="8" autocomplete="new-password" required>
+  <div class="hint">At least 8 characters.</div>
+  <div style="height:14px"></div>
+  <button class="btn primary" style="width:100%;justify-content:center">Join workspace</button>
+</form>
+{% endblock %}

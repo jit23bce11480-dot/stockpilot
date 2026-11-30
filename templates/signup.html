@@ -1,0 +1,24 @@
+{% extends "_auth_layout.html" %}
+{% block title %}Create your workspace{% endblock %}
+{% block width %}440px{% endblock %}
+{% block body %}
+<form class="card" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <h2>Create your free workspace</h2>
+  <p class="muted small" style="margin-top:-4px">Your data is private to your workspace. You can invite your team later.</p>
+  <label class="f" for="n">Your name</label><input id="n" name="name" value="{{ f.get('name', '') }}" autocomplete="name" required maxlength="80">
+  <div style="height:10px"></div>
+  <label class="f" for="e">Work email</label><input id="e" name="email" type="email" value="{{ f.get('email', '') }}" autocomplete="email" required>
+  <div style="height:10px"></div>
+  <label class="f" for="c">Company or store name</label><input id="c" name="company" value="{{ f.get('company', '') }}" autocomplete="organization" required maxlength="80">
+  <div style="height:10px"></div>
+  <label class="f" for="p">Password</label><input id="p" name="password" type="password" minlength="8" autocomplete="new-password" required>
+  <div class="hint">At least 8 characters.</div>
+  <div style="height:12px"></div>
+  <label style="display:flex;gap:8px;align-items:flex-start;font-size:13.5px"><input type="checkbox" name="sample" value="1" {{ 'checked' if f.get('sample') }} style="margin-top:3px">
+    <span>Start with sample data<span class="muted small" style="display:block">14 products, 10 suppliers and 90 days of sales, so you can try everything right away. Leave it off to start empty.</span></span></label>
+  <div style="height:14px"></div>
+  <button class="btn primary" style="width:100%;justify-content:center">Create workspace</button>
+  <p class="small muted" style="margin:14px 0 0;text-align:center">Already have an account? <a href="{{ url_for('login') }}">Sign in</a></p>
+</form>
+{% endblock %}

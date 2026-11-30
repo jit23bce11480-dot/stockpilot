@@ -54,10 +54,10 @@ def log(run_id, message, level="info", step=None, worker=None):
 # Creating / resuming runs
 # ---------------------------------------------------------------------------
 
-def create_run(options, user_id=None):
+def create_run(options, user_id, org_id):
     with db.tx() as c:
-        run_id = c.one("INSERT INTO runs (status, options, created_by, created_at) VALUES ('queued', ?, ?, ?) "
-                       "RETURNING id", (json.dumps(options), user_id, time.time()))["id"]
+        run_id = c.one("INSERT INTO runs (org_id, status, options, created_by, created_at) VALUES (?, 'queued', ?, ?, ?) "
+                       "RETURNING id", (org_id, json.dumps(options), user_id, time.time()))["id"]
         for i, key in enumerate(pipeline.STEP_KEYS):
             c.execute("INSERT INTO run_steps (run_id, step, position, status) "
                       "VALUES (?, ?, ?, 'pending')", (run_id, key, i))
@@ -67,10 +67,10 @@ def create_run(options, user_id=None):
     return run_id
 
 
-def resume_run(run_id):
+def resume_run(run_id, org_id):
     """Re-queue a failed run. Its checkpoints stay, and chaos is switched off (the outage is over)."""
     with db.tx() as c:
-        run = c.one("SELECT * FROM runs WHERE id = ?", (run_id,))
+        run = c.one("SELECT * FROM runs WHERE id = ? AND org_id = ?", (run_id, org_id))
         if not run or run["status"] != "failed":
             return False
         opts = json.loads(run["options"])
@@ -109,8 +109,8 @@ def describe_options(o):
 class Ctx:
     """What a step function gets to use."""
 
-    def __init__(self, run_id, worker, step, options, outputs, user_id=None):
-        self.run_id, self.worker, self.step, self.user_id = run_id, worker, step, user_id
+    def __init__(self, run_id, worker, step, options, outputs, user_id=None, org_id=None):
+        self.run_id, self.worker, self.step, self.user_id, self.org_id = run_id, worker, step, user_id, org_id
         self.options, self._outputs = options, outputs
         self._state = "running"
 
@@ -216,7 +216,7 @@ def _run_steps(run_id, worker, hb):
             db.execute("UPDATE run_steps SET status = 'running', attempts = ?, error = NULL, "
                        "started_at = COALESCE(started_at, ?) WHERE run_id = ? AND step = ?",
                        (attempt_no, time.time(), run_id, key))
-            ctx = Ctx(run_id, worker, key, options, outputs, run["created_by"])
+            ctx = Ctx(run_id, worker, key, options, outputs, run["created_by"], run["org_id"])
             t0 = time.perf_counter()
             try:
                 out = fn(ctx)

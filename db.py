@@ -103,28 +103,43 @@ def execute(sql, params=()):
 
 # ---------------------------------------------------------------------------
 
+
 PK = "SERIAL PRIMARY KEY" if IS_PG else "INTEGER PRIMARY KEY AUTOINCREMENT"
 F = "DOUBLE PRECISION" if IS_PG else "REAL"
+SCHEMA_VERSION = "2"
 
+# Every business table carries org_id: each sign-up gets its own private workspace
+# ("org"), and every query is filtered by it. Child tables (stock, po_lines, ...)
+# are reached only through a parent that has already been checked.
 SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS orgs (
+    id {PK}, name TEXT NOT NULL, is_demo INTEGER NOT NULL DEFAULT 0, created_at {F} NOT NULL
+);
 CREATE TABLE IF NOT EXISTS users (
-    id {PK}, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
-    password_hash TEXT NOT NULL, role TEXT NOT NULL
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), username TEXT NOT NULL UNIQUE,
+    email TEXT UNIQUE, email_verified INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL,
+    password_hash TEXT NOT NULL, role TEXT NOT NULL, created_at {F} NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invites (
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), email TEXT NOT NULL, role TEXT NOT NULL,
+    nonce TEXT NOT NULL UNIQUE, invited_by INTEGER, created_at {F} NOT NULL, accepted_at {F}
 );
 CREATE TABLE IF NOT EXISTS locations (
-    id {PK}, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), code TEXT NOT NULL, name TEXT NOT NULL,
+    UNIQUE (org_id, code)
 );
 CREATE TABLE IF NOT EXISTS suppliers (
-    id {PK}, name TEXT NOT NULL, contact TEXT, email TEXT, phone TEXT,
-    lead_time_days INTEGER NOT NULL, price_factor {F} NOT NULL DEFAULT 1,
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), name TEXT NOT NULL, contact TEXT, email TEXT,
+    phone TEXT, lead_time_days INTEGER NOT NULL, price_factor {F} NOT NULL DEFAULT 1,
     active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS products (
-    id {PK}, sku TEXT NOT NULL UNIQUE, name TEXT NOT NULL, category TEXT NOT NULL,
-    unit TEXT NOT NULL DEFAULT 'ea', cost {F} NOT NULL, price {F} NOT NULL,
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), sku TEXT NOT NULL, name TEXT NOT NULL,
+    category TEXT NOT NULL, unit TEXT NOT NULL DEFAULT 'ea', cost {F} NOT NULL, price {F} NOT NULL,
     reorder_level INTEGER NOT NULL, primary_supplier_id INTEGER REFERENCES suppliers(id),
     backup_supplier_id INTEGER REFERENCES suppliers(id), active INTEGER NOT NULL DEFAULT 1,
-    created_at {F} NOT NULL
+    created_at {F} NOT NULL, UNIQUE (org_id, sku)
 );
 CREATE TABLE IF NOT EXISTS stock (
     product_id INTEGER NOT NULL REFERENCES products(id),
@@ -133,18 +148,18 @@ CREATE TABLE IF NOT EXISTS stock (
     PRIMARY KEY (product_id, location_id)
 );
 CREATE TABLE IF NOT EXISTS movements (
-    id {PK}, ts {F} NOT NULL, product_id INTEGER NOT NULL REFERENCES products(id),
-    location_id INTEGER NOT NULL REFERENCES locations(id), qty_delta INTEGER NOT NULL,
-    kind TEXT NOT NULL, ref_type TEXT, ref_id INTEGER, user_id INTEGER, note TEXT
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), ts {F} NOT NULL,
+    product_id INTEGER NOT NULL REFERENCES products(id), location_id INTEGER NOT NULL REFERENCES locations(id),
+    qty_delta INTEGER NOT NULL, kind TEXT NOT NULL, ref_type TEXT, ref_id INTEGER, user_id INTEGER, note TEXT
 );
 CREATE INDEX IF NOT EXISTS movements_product ON movements(product_id, ts);
-CREATE INDEX IF NOT EXISTS movements_kind_ts ON movements(kind, ts);
+CREATE INDEX IF NOT EXISTS movements_org_kind_ts ON movements(org_id, kind, ts);
 CREATE TABLE IF NOT EXISTS purchase_orders (
-    id {PK}, supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
     location_id INTEGER NOT NULL REFERENCES locations(id), status TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'manual', run_id INTEGER, notes TEXT,
     created_at {F} NOT NULL, created_by INTEGER, sent_at {F}, expected_at {F}, closed_at {F},
-    UNIQUE (run_id, supplier_id)
+    emailed_at {F}, UNIQUE (run_id, supplier_id)
 );
 CREATE TABLE IF NOT EXISTS po_lines (
     id {PK}, po_id INTEGER NOT NULL REFERENCES purchase_orders(id),
@@ -153,8 +168,8 @@ CREATE TABLE IF NOT EXISTS po_lines (
     UNIQUE (po_id, product_id)
 );
 CREATE TABLE IF NOT EXISTS sales (
-    id {PK}, customer TEXT, location_id INTEGER NOT NULL REFERENCES locations(id),
-    ts {F} NOT NULL, user_id INTEGER, total {F} NOT NULL
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), customer TEXT,
+    location_id INTEGER NOT NULL REFERENCES locations(id), ts {F} NOT NULL, user_id INTEGER, total {F} NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sale_lines (
     id {PK}, sale_id INTEGER NOT NULL REFERENCES sales(id),
@@ -162,12 +177,13 @@ CREATE TABLE IF NOT EXISTS sale_lines (
     unit_price {F} NOT NULL
 );
 CREATE TABLE IF NOT EXISTS audit_log (
-    id {PK}, ts {F} NOT NULL, user_id INTEGER, action TEXT NOT NULL,
-    entity TEXT, entity_id INTEGER, detail TEXT
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), ts {F} NOT NULL, user_id INTEGER,
+    action TEXT NOT NULL, entity TEXT, entity_id INTEGER, detail TEXT
 );
+CREATE INDEX IF NOT EXISTS audit_org ON audit_log(org_id, id);
 CREATE TABLE IF NOT EXISTS runs (
-    id {PK}, status TEXT NOT NULL, options TEXT NOT NULL, created_by INTEGER,
-    created_at {F} NOT NULL, started_at {F}, finished_at {F},
+    id {PK}, org_id INTEGER NOT NULL REFERENCES orgs(id), status TEXT NOT NULL, options TEXT NOT NULL,
+    created_by INTEGER, created_at {F} NOT NULL, started_at {F}, finished_at {F},
     lease_owner TEXT, lease_expires {F}, workers_used INTEGER NOT NULL DEFAULT 0,
     crashed INTEGER NOT NULL DEFAULT 0, error TEXT
 );
@@ -188,6 +204,11 @@ CREATE TABLE IF NOT EXISTS quotes (
     used_fallback INTEGER NOT NULL, PRIMARY KEY (run_id, product_id)
 )
 """
+
+# Children first, so deletes never trip a foreign key.
+ALL_TABLES = ["quotes", "run_events", "run_steps", "runs", "audit_log", "sale_lines", "sales", "po_lines",
+              "purchase_orders", "movements", "stock", "products", "suppliers", "locations", "invites", "users",
+              "orgs", "meta"]
 
 DEMO_USERS = [
     ("admin", "Ava Admin", "admin123", "admin"),
@@ -229,84 +250,125 @@ HISTORY_DAYS = 90
 
 
 def init():
+    """Create tables; seed the public demo workspace on a fresh database.
+
+    Version 1 (before workspaces existed) held demo data only, so upgrading
+    rebuilds the database from scratch instead of migrating it."""
     with tx() as c:
+        has_meta = c.one("SELECT 1 AS x FROM information_schema.tables WHERE table_name = 'meta'" if IS_PG else
+                         "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+        version = c.one("SELECT value FROM meta WHERE key = 'schema'") if has_meta else None
+        if not version or version["value"] != SCHEMA_VERSION:
+            for t in ALL_TABLES:
+                c.execute(f"DROP TABLE IF EXISTS {t}" + (" CASCADE" if IS_PG else ""))
         for stmt in SCHEMA.split(";"):
             if stmt.strip():
                 c.execute(stmt)
-        if c.one("SELECT COUNT(*) AS n FROM users")["n"] == 0:
-            seed(c)
+        if not version or version["value"] != SCHEMA_VERSION:
+            c.execute("INSERT INTO meta (key, value) VALUES ('schema', ?)", (SCHEMA_VERSION,))
+        if not c.one("SELECT id FROM orgs WHERE is_demo = 1"):
+            org = c.one("INSERT INTO orgs (name, is_demo, created_at) VALUES ('Demo Co.', 1, ?) RETURNING id",
+                        (time.time(),))["id"]
+            seed_demo_users(c, org)
+            seed_sample_data(c, org)
 
 
-def seed(c):
-    now = time.time()
+def demo_org_id():
+    row = one("SELECT id FROM orgs WHERE is_demo = 1")
+    return row["id"] if row else None
+
+
+def seed_demo_users(c, org):
     for u, name, pw, role in DEMO_USERS:
-        c.execute("INSERT INTO users (username, name, password_hash, role) VALUES (?, ?, ?, ?)",
-                  (u, name, generate_password_hash(pw), role))
-    for code, name in LOCATIONS:
-        c.execute("INSERT INTO locations (code, name) VALUES (?, ?)", (code, name))
-    for s in SUPPLIERS:
-        c.execute("INSERT INTO suppliers (name, contact, email, phone, lead_time_days, price_factor) "
-                  "VALUES (?, ?, ?, ?, ?, ?)", s)
-    rng = random.Random(7)  # deterministic: every fresh deploy looks the same
+        c.execute("INSERT INTO users (org_id, username, email, email_verified, name, password_hash, role, created_at) "
+                  "VALUES (?, ?, NULL, 1, ?, ?, ?, ?)", (org, u, name, generate_password_hash(pw), role, time.time()))
+
+
+def seed_sample_data(c, org, user_id=None):
+    """Fill a workspace with a realistic sample business: suppliers, products, 90 days of sales, a few POs."""
+    now = time.time()
+    loc = [c.one("INSERT INTO locations (org_id, code, name) VALUES (?, ?, ?) RETURNING id", (org, code, name))["id"]
+           for code, name in LOCATIONS]
+    sup = [c.one("INSERT INTO suppliers (org_id, name, contact, email, phone, lead_time_days, price_factor) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id", (org, *s))["id"] for s in SUPPLIERS]
+    rng = random.Random(7)  # deterministic: every sample workspace looks the same
+    pids = {}
     for sku, name, cat, cost, price, reorder, prim, back, main, city, demand in PRODUCTS:
-        pid = c.one("INSERT INTO products (sku, name, category, cost, price, reorder_level, "
-                    "primary_supplier_id, backup_supplier_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    "RETURNING id", (sku, name, cat, cost, price, reorder, prim, back, now - 100 * 86400))["id"]
-        for loc, qty in ((1, main), (2, city)):
-            c.execute("INSERT INTO stock (product_id, location_id, qty) VALUES (?, ?, ?)", (pid, loc, qty))
-        sold = {1: 0, 2: 0}
-        # 90 days of point-of-sale history, one aggregated movement per product, location and day.
+        pid = c.one("INSERT INTO products (org_id, sku, name, category, cost, price, reorder_level, "
+                    "primary_supplier_id, backup_supplier_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "RETURNING id", (org, sku, name, cat, cost, price, reorder, sup[prim - 1], sup[back - 1],
+                                     now - 100 * 86400))["id"]
+        pids[sku] = pid
+        for lid, qty in ((loc[0], main), (loc[1], city)):
+            c.execute("INSERT INTO stock (product_id, location_id, qty) VALUES (?, ?, ?)", (pid, lid, qty))
+        sold = {loc[0]: 0, loc[1]: 0}
+        # 90 days of point-of-sale history: one aggregated movement per product, location and day.
         for d in range(HISTORY_DAYS, 0, -1):
             day_ts = now - (d - 0.5) * 86400  # mid-bucket: day d lands in bucket d-1
             weekday = time.gmtime(day_ts).tm_wday
             factor = (0.55 if weekday >= 5 else 1.12) * (0.8 + 0.4 * (HISTORY_DAYS - d) / HISTORY_DAYS)
-            for loc, share in ((1, 0.65), (2, 0.35)):
+            for lid, share in ((loc[0], 0.65), (loc[1], 0.35)):
                 q = max(0, round(rng.gauss(demand * share * factor, demand * share * 0.35)))
                 if q:
-                    sold[loc] += q
-                    c.execute("INSERT INTO movements (ts, product_id, location_id, qty_delta, kind, "
-                              "ref_type, note) VALUES (?, ?, ?, ?, 'sale', 'pos', 'POS daily import')",
-                              (day_ts, pid, loc, -q))
+                    sold[lid] += q
+                    c.execute("INSERT INTO movements (org_id, ts, product_id, location_id, qty_delta, kind, "
+                              "ref_type, note) VALUES (?, ?, ?, ?, ?, 'sale', 'pos', 'POS daily import')",
+                              (org, day_ts, pid, lid, -q))
         # Opening balance, so the movement ledger always sums to the stock table.
         received = 20 if sku == "EL-MON-27" else 0
-        for loc, qty in ((1, main), (2, city)):
-            c.execute("INSERT INTO movements (ts, product_id, location_id, qty_delta, kind, note) "
-                      "VALUES (?, ?, ?, ?, 'opening', 'Opening balance')",
-                      (now - (HISTORY_DAYS + 1) * 86400, pid, loc, qty + sold[loc] - (received if loc == 1 else 0)))
+        for lid, qty in ((loc[0], main), (loc[1], city)):
+            c.execute("INSERT INTO movements (org_id, ts, product_id, location_id, qty_delta, kind, note) "
+                      "VALUES (?, ?, ?, ?, ?, 'opening', 'Opening balance')",
+                      (org, now - (HISTORY_DAYS + 1) * 86400, pid, lid,
+                       qty + sold[lid] - (received if lid == loc[0] else 0)))
     # A few purchase orders in different states, so the PO screens aren't empty.
-    _seed_po(c, 1, "received", [(2, 20, 290)], now - 20 * 86400)
-    _seed_po(c, 5, "sent", [(8, 10, 210)], now - 2 * 86400)
-    _seed_po(c, 9, "draft", [(13, 30, 24)], now - 3600)
-    audit(c, None, "seed", "system", None, "Demo data created")
+    _seed_po(c, org, sup[0], loc[0], "received", [(pids["EL-MON-27"], 20, 290)], now - 20 * 86400, user_id)
+    _seed_po(c, org, sup[4], loc[0], "sent", [(pids["FU-CHR-ER"], 10, 210)], now - 2 * 86400, user_id)
+    _seed_po(c, org, sup[8], loc[0], "draft", [(pids["PE-MOU-WL"], 30, 24)], now - 3600, user_id)
+    audit(c, org, user_id, "seed", "workspace", None, "Sample data added")
 
 
-def _seed_po(c, supplier_id, status, lines, ts):
-    po = c.one("INSERT INTO purchase_orders (supplier_id, location_id, status, created_at, sent_at, "
-               "expected_at, closed_at, created_by) VALUES (?, 1, ?, ?, ?, ?, ?, 2) RETURNING id",
-               (supplier_id, status, ts, ts if status != "draft" else None, ts + 5 * 86400,
-                ts + 5 * 86400 if status == "received" else None))["id"]
+def _seed_po(c, org, supplier_id, location_id, status, lines, ts, user_id):
+    po = c.one("INSERT INTO purchase_orders (org_id, supplier_id, location_id, status, created_at, sent_at, "
+               "expected_at, closed_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+               (org, supplier_id, location_id, status, ts, ts if status != "draft" else None, ts + 5 * 86400,
+                ts + 5 * 86400 if status == "received" else None, user_id))["id"]
     for pid, qty, cost in lines:
         if status == "received":
-            c.execute("INSERT INTO movements (ts, product_id, location_id, qty_delta, kind, ref_type, ref_id, note) "
-                      "VALUES (?, ?, 1, ?, 'receive', 'po', ?, 'Received against PO')", (ts + 5 * 86400, pid, qty, po))
+            c.execute("INSERT INTO movements (org_id, ts, product_id, location_id, qty_delta, kind, ref_type, ref_id, "
+                      "note) VALUES (?, ?, ?, ?, ?, 'receive', 'po', ?, 'Received against PO')",
+                      (org, ts + 5 * 86400, pid, location_id, qty, po))
         c.execute("INSERT INTO po_lines (po_id, product_id, qty, received_qty, unit_cost) VALUES (?, ?, ?, ?, ?)",
                   (po, pid, qty, qty if status == "received" else 0, cost))
 
 
-def audit(c, user_id, action, entity, entity_id, detail=""):
-    c.execute("INSERT INTO audit_log (ts, user_id, action, entity, entity_id, detail) VALUES (?, ?, ?, ?, ?, ?)",
-              (time.time(), user_id, action, entity, entity_id, detail))
+def audit(c, org_id, user_id, action, entity, entity_id, detail=""):
+    c.execute("INSERT INTO audit_log (org_id, ts, user_id, action, entity, entity_id, detail) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?)", (org_id, time.time(), user_id, action, entity, entity_id, detail))
+
+
+def delete_org_data(c, org, keep_users=True):
+    """Remove every business record of one workspace (children first)."""
+    runs = "SELECT id FROM runs WHERE org_id = ?"
+    for sql in [f"DELETE FROM quotes WHERE run_id IN ({runs})", f"DELETE FROM run_events WHERE run_id IN ({runs})",
+                f"DELETE FROM run_steps WHERE run_id IN ({runs})", "DELETE FROM runs WHERE org_id = ?",
+                "DELETE FROM audit_log WHERE org_id = ?",
+                "DELETE FROM sale_lines WHERE sale_id IN (SELECT id FROM sales WHERE org_id = ?)",
+                "DELETE FROM sales WHERE org_id = ?",
+                "DELETE FROM po_lines WHERE po_id IN (SELECT id FROM purchase_orders WHERE org_id = ?)",
+                "DELETE FROM purchase_orders WHERE org_id = ?", "DELETE FROM movements WHERE org_id = ?",
+                "DELETE FROM stock WHERE product_id IN (SELECT id FROM products WHERE org_id = ?)",
+                "DELETE FROM products WHERE org_id = ?", "DELETE FROM suppliers WHERE org_id = ?",
+                "DELETE FROM locations WHERE org_id = ?", "DELETE FROM invites WHERE org_id = ?"]:
+        c.execute(sql, (org,))
+    if not keep_users:
+        c.execute("DELETE FROM users WHERE org_id = ?", (org,))
 
 
 def reset_demo():
-    """Wipe everything and re-seed. Admin-only."""
-    tables = ["quotes", "run_events", "run_steps", "runs", "audit_log", "sale_lines", "sales", "po_lines",
-              "purchase_orders", "movements", "stock", "products", "suppliers", "locations", "users"]
+    """Restore the public demo workspace. Other workspaces are untouched."""
     with tx() as c:
-        if IS_PG:
-            c.execute(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE")
-        else:
-            for t in tables:
-                c.execute(f"DELETE FROM {t}")
-            c.execute("DELETE FROM sqlite_sequence")
-        seed(c)
+        org = c.one("SELECT id FROM orgs WHERE is_demo = 1")["id"]
+        delete_org_data(c, org, keep_users=False)
+        seed_demo_users(c, org)
+        seed_sample_data(c, org)

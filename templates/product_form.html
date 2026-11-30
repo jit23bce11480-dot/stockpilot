@@ -15,6 +15,11 @@
     <div><label class="f" for="reorder_level">Reorder level</label><input id="reorder_level" name="reorder_level" type="number" min="0" value="{{ p.reorder_level if p.reorder_level is not none else '' }}" required>
       <div class="hint">At or below this, the product counts as low and the planner reorders it.</div></div>
     <div></div>
+    {% if new %}
+    <div><label class="f" for="os">Opening stock</label><input id="os" name="opening_stock" type="number" min="0" value="{{ p.opening_stock or '' }}" placeholder="0">
+      <div class="hint">What you have on the shelf right now.</div></div>
+    <div><label class="f" for="ol">At location</label><select id="ol" name="opening_location">{% for l in locations %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select></div>
+    {% endif %}
     <div><label class="f" for="ps">Primary supplier</label><select id="ps" name="primary_supplier_id"><option value="">—</option>{% for s in suppliers %}<option value="{{ s.id }}" {{ 'selected' if s.id|string == p.primary_supplier_id|string }}>{{ s.name }}</option>{% endfor %}</select></div>
     <div><label class="f" for="bs">Backup supplier</label><select id="bs" name="backup_supplier_id"><option value="">—</option>{% for s in suppliers %}<option value="{{ s.id }}" {{ 'selected' if s.id|string == p.backup_supplier_id|string }}>{{ s.name }}</option>{% endfor %}</select>
       <div class="hint">The planner falls back to this one when the primary is down.</div></div>

@@ -1,79 +1,60 @@
 import csv
-import functools
 import io
 import json
 import os
 import secrets
 import time
 
-from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template, request,
-                   session, url_for)
-from werkzeug.security import check_password_hash, generate_password_hash
+from flask import Flask, Response, abort, flash, g, jsonify, redirect, render_template, request, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
 
+import accounts
+import auth
 import db
 import inventory
+import mailer
 import pipeline
 import runner
-from inventory import InventoryError
+from auth import can, is_demo, login_required
+from inventory import InventoryError, owned
 
 APP_NAME = "StockPilot"
-ROLES = {"staff": 1, "manager": 2, "admin": 3}
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)  # correct https links behind Render/Replit
 app.config.update(
     SECRET_KEY=os.environ.get("SESSION_SECRET") or os.environ.get("SECRET_KEY") or secrets.token_hex(32),
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    PERMANENT_SESSION_LIFETIME=7 * 86400,
+    # HTTPS-only cookies on real hosts (Render sets RENDER, Replit deployments set REPLIT_DEPLOYMENT).
+    SESSION_COOKIE_SECURE=bool(os.environ.get("COOKIE_SECURE") or os.environ.get("RENDER")
+                               or os.environ.get("REPLIT_DEPLOYMENT")),
+    PERMANENT_SESSION_LIFETIME=14 * 86400,
+    MAX_CONTENT_LENGTH=2 * 1024 * 1024,  # CSV uploads
 )
 
 db.init()
 runner.start_reaper()  # also resumes planner runs a previous process left unfinished
 
 
-# ---------------------------------------------------------------------------
-# Auth, roles, CSRF
-# ---------------------------------------------------------------------------
-
 @app.before_request
-def load_user():
-    g.user = None
-    if session.get("uid"):
-        g.user = db.one("SELECT id, username, name, role FROM users WHERE id = ?", (session["uid"],))
-    if request.method == "POST":
-        sent = request.form.get("_csrf") or request.headers.get("X-CSRF-Token")
-        if not sent or not secrets.compare_digest(sent, session.get("csrf", "")):
-            abort(400, "Your session expired. Reload the page and try again.")
+def before():
+    auth.load_user()
+    auth.check_csrf()
 
 
-def csrf_token():
-    if "csrf" not in session:
-        session["csrf"] = secrets.token_urlsafe(24)
-    return session["csrf"]
-
-
-def can(role):
-    return bool(g.user) and ROLES[g.user["role"]] >= ROLES[role]
-
-
-def login_required(role="staff"):
-    def deco(fn):
-        @functools.wraps(fn)
-        def wrapper(*a, **kw):
-            if not g.user:
-                if request.path.startswith("/api/"):
-                    abort(401)
-                return redirect(url_for("login", next=request.full_path))
-            if not can(role):
-                abort(403, f"This needs the {role} role.")
-            return fn(*a, **kw)
-        return wrapper
-    return deco
+@app.after_request
+def security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    return resp
 
 
 @app.context_processor
 def globals_():
-    return {"csrf_token": csrf_token, "can": can, "APP_NAME": APP_NAME, "user": g.get("user"),
+    return {"csrf_token": auth.csrf_token, "can": can, "APP_NAME": APP_NAME, "user": g.get("user"),
+            "is_demo": is_demo(), "mail_on": mailer.configured(),
             "po_no": lambda i: f"PO-{i:05d}", "so_no": lambda i: f"SO-{i:05d}"}
 
 
@@ -104,27 +85,7 @@ def date(ts):
     return time.strftime("%b %d, %Y", time.localtime(ts)) if ts else "—"
 
 
-@app.route("/login", methods=["GET", "POST"])
-def login():
-    if request.method == "POST":
-        u = db.one("SELECT * FROM users WHERE username = ?", (request.form.get("username", "").strip().lower(),))
-        if u and check_password_hash(u["password_hash"], request.form.get("password", "")):
-            token = session.get("csrf")
-            session.clear()  # drop anything from before sign-in
-            if token:
-                session["csrf"] = token
-            session.permanent = True
-            session["uid"] = u["id"]
-            nxt = request.args.get("next") or "/"
-            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else "/")
-        flash("Wrong username or password.", "error")
-    return render_template("login.html", demo=db.DEMO_USERS)
-
-
-@app.post("/logout")
-def logout():
-    session.clear()
-    return redirect(url_for("login"))
+accounts.register(app)
 
 
 def back(default):
@@ -143,6 +104,15 @@ def run_action(fn, success, default_url):
     return back(default_url)
 
 
+def audit(action, entity, entity_id=None, detail=""):
+    with db.tx() as c:
+        db.audit(c, g.org, g.user["id"], action, entity, entity_id, detail)
+
+
+def locations():
+    return db.query("SELECT * FROM locations WHERE org_id = ? ORDER BY id", (g.org,))
+
+
 # ---------------------------------------------------------------------------
 # Dashboard
 # ---------------------------------------------------------------------------
@@ -152,22 +122,24 @@ def run_action(fn, success, default_url):
 def dashboard():
     now = time.time()
     with db.tx() as c:
-        products = inventory.product_rows(c)
+        products = inventory.product_rows(g.org, c)
         sales = c.query("SELECT m.ts, -m.qty_delta AS qty, p.price FROM movements m JOIN products p "
-                        "ON p.id = m.product_id WHERE m.kind = 'sale' AND m.ts >= ?", (now - 30 * 86400,))
+                        "ON p.id = m.product_id WHERE m.org_id = ? AND m.kind = 'sale' AND m.ts >= ?",
+                        (g.org, now - 30 * 86400))
         open_pos = c.one("SELECT COUNT(DISTINCT o.id) AS n, COALESCE(SUM((l.qty - l.received_qty) * l.unit_cost), 0) AS v "
-                         "FROM purchase_orders o JOIN po_lines l ON l.po_id = o.id WHERE o.status IN ('sent', 'partial')")
-        drafts = c.one("SELECT COUNT(*) AS n FROM purchase_orders WHERE status = 'draft'")["n"]
+                         "FROM purchase_orders o JOIN po_lines l ON l.po_id = o.id "
+                         "WHERE o.org_id = ? AND o.status IN ('sent', 'partial')", (g.org,))
+        drafts = c.one("SELECT COUNT(*) AS n FROM purchase_orders WHERE org_id = ? AND status = 'draft'", (g.org,))["n"]
         late = c.query("SELECT o.id, o.expected_at, s.name AS supplier FROM purchase_orders o JOIN suppliers s "
-                       "ON s.id = o.supplier_id WHERE o.status IN ('sent', 'partial') AND o.expected_at < ?", (now,))
+                       "ON s.id = o.supplier_id WHERE o.org_id = ? AND o.status IN ('sent', 'partial') "
+                       "AND o.expected_at < ?", (g.org, now))
         activity = c.query("SELECT a.*, u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id "
-                           "ORDER BY a.id DESC LIMIT 8")
+                           "WHERE a.org_id = ? ORDER BY a.id DESC LIMIT 8", (g.org,))
+    if not products:
+        return redirect(url_for("getting_started"))
     days = [0.0] * 30
-    units = [0] * 30
     for s in sales:
-        i = 29 - min(29, int((now - s["ts"]) // 86400))
-        days[i] += s["qty"] * s["price"]
-        units[i] += s["qty"]
+        days[29 - min(29, int((now - s["ts"]) // 86400))] += s["qty"] * s["price"]
     by_cat = {}
     for p in products:
         by_cat[p["category"]] = by_cat.get(p["category"], 0) + p["value"]
@@ -177,18 +149,15 @@ def dashboard():
         p["suggest"] = inventory.suggested_qty(p["daily_demand"], p["lead_time_days"] or 7, p["on_hand"],
                                                p["on_order"], p["reorder_level"])
     kpis = {
-        "value": sum(p["value"] for p in products),
-        "skus": len(products),
+        "value": sum(p["value"] for p in products), "skus": len(products),
         "units": sum(p["on_hand"] for p in products),
-        "out": sum(p["health"] == "out" for p in products),
-        "low": sum(p["health"] == "low" for p in products),
-        "revenue7": sum(days[-7:]),
-        "revenue_prev7": sum(days[-14:-7]),
+        "out": sum(p["health"] == "out" for p in products), "low": sum(p["health"] == "low" for p in products),
+        "revenue7": sum(days[-7:]), "revenue_prev7": sum(days[-14:-7]),
         "open_pos": open_pos["n"], "open_po_value": open_pos["v"], "drafts": drafts,
         "stockout7": sum(1 for p in products if p["days_of_cover"] is not None and p["days_of_cover"] < 7),
     }
-    chart_days = [{"label": time.strftime("%b %d", time.localtime(now - (29 - i) * 86400)),
-                   "value": round(days[i], 2), "units": units[i]} for i in range(30)]
+    chart_days = [{"label": time.strftime("%b %d", time.localtime(now - (29 - i) * 86400)), "value": round(days[i], 2)}
+                  for i in range(30)]
     chart_cat = [{"label": k, "value": round(v, 2)} for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])]
     return render_template("dashboard.html", kpis=kpis, attention=attention, late=late, activity=activity,
                            chart_days=chart_days, chart_cat=chart_cat)
@@ -201,7 +170,7 @@ def dashboard():
 @app.get("/products")
 @login_required()
 def products():
-    rows = inventory.product_rows(where="1 = 1")
+    rows = inventory.product_rows(g.org, where="1 = 1")
     q = request.args.get("q", "").strip().lower()
     cat = request.args.get("category", "")
     health = request.args.get("health", "")
@@ -221,16 +190,25 @@ def products():
 @app.get("/products.csv")
 @login_required()
 def products_csv():
-    rows = inventory.product_rows(where="1 = 1")
+    rows = inventory.product_rows(g.org, where="1 = 1")
     buf = io.StringIO()
     w = csv.writer(buf)
     cols = ["sku", "name", "category", "unit", "cost", "price", "reorder_level", "on_hand", "on_order",
             "daily_demand", "days_of_cover", "supplier", "active"]
     w.writerow(cols)
     for r in rows:
-        w.writerow([r[c] for c in cols])
+        # Neutralise spreadsheet formulas in user-entered text (CSV injection).
+        w.writerow([("'" + str(r[c])) if isinstance(r[c], str) and r[c][:1] in "=+-@" else r[c] for c in cols])
     return Response(buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": "attachment; filename=stockpilot-products.csv"})
+
+
+@app.get("/products-template.csv")
+@login_required()
+def products_template():
+    return Response("sku,name,category,unit,cost,price,reorder_level,opening_stock\n"
+                    "ABC-001,Example product,General,ea,4.50,9.99,10,25\n", mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=stockpilot-import-template.csv"})
 
 
 @app.post("/products/import")
@@ -241,46 +219,59 @@ def products_import():
         flash("Choose a CSV file first.", "error")
         return redirect(url_for("products"))
     try:
-        text = f.read().decode("utf-8-sig")
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv.DictReader(io.StringIO(f.read().decode("utf-8-sig")))
         need = {"sku", "name", "category", "cost", "price", "reorder_level"}
-        if not reader.fieldnames or not need <= set(reader.fieldnames):
+        if not reader.fieldnames or not need <= {h.strip() for h in reader.fieldnames}:
             raise InventoryError("CSV needs the columns: " + ", ".join(sorted(need)))
         created = updated = 0
         with db.tx() as c:
+            first_loc = c.one("SELECT id FROM locations WHERE org_id = ? ORDER BY id LIMIT 1", (g.org,))
             for i, r in enumerate(reader, start=2):
+                r = {(k or "").strip(): (v or "").strip() for k, v in r.items()}
                 try:
-                    vals = (r["name"].strip(), r["category"].strip(), (r.get("unit") or "ea").strip(),
+                    vals = (r["name"][:150], r["category"][:60], (r.get("unit") or "ea")[:12],
                             float(r["cost"]), float(r["price"]), int(float(r["reorder_level"])))
-                except (ValueError, AttributeError):
-                    raise InventoryError(f"Row {i}: cost, price and reorder_level must be numbers")
-                if not r["sku"].strip() or not vals[0]:
-                    raise InventoryError(f"Row {i}: sku and name are required")
+                    opening = int(float(r.get("opening_stock") or 0))
+                except ValueError:
+                    raise InventoryError(f"Row {i}: cost, price, reorder_level and opening_stock must be numbers")
+                sku = r["sku"].upper()[:40]
+                if not sku or not vals[0] or not vals[1]:
+                    raise InventoryError(f"Row {i}: sku, name and category are required")
+                if min(vals[3], vals[4], vals[5], opening) < 0:
+                    raise InventoryError(f"Row {i}: numbers can't be negative")
                 if c.execute("UPDATE products SET name = ?, category = ?, unit = ?, cost = ?, price = ?, "
-                             "reorder_level = ? WHERE sku = ?", (*vals, r["sku"].strip())):
+                             "reorder_level = ? WHERE sku = ? AND org_id = ?", (*vals, sku, g.org)):
                     updated += 1
                 else:
-                    c.execute("INSERT INTO products (sku, name, category, unit, cost, price, reorder_level, created_at) "
-                              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (r["sku"].strip(), *vals, time.time()))
+                    pid = c.one("INSERT INTO products (org_id, sku, name, category, unit, cost, price, reorder_level, "
+                                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                                (g.org, sku, *vals, time.time()))["id"]
+                    if opening and first_loc:
+                        inventory.apply_movement(c, g.org, pid, first_loc["id"], opening, "opening", g.user["id"],
+                                                 note="Opening stock (CSV import)")
                     created += 1
-            db.audit(c, g.user["id"], "import", "product", None, f"{created} created, {updated} updated")
-        flash(f"Import done: {created} created, {updated} updated. Nothing is saved if any row is bad.", "ok")
+            db.audit(c, g.org, g.user["id"], "import", "product", None, f"{created} created, {updated} updated")
+        flash(f"Import done: {created} created, {updated} updated.", "ok")
     except InventoryError as e:
         flash(str(e) + ". Nothing was imported.", "error")
     except UnicodeDecodeError:
-        flash("That file isn't UTF-8 text. Export it as CSV and try again.", "error")
+        flash("That file isn't UTF-8 text. Save it as CSV (UTF-8) and try again.", "error")
     return redirect(url_for("products"))
 
 
-def _product_form_values():
+def _supplier_or_none(c, sid):
+    return owned(c, g.org, "suppliers", sid, "supplier")["id"] if sid else None
+
+
+def _product_form_values(c):
     f = request.form
     try:
         vals = {
-            "sku": f["sku"].strip().upper(), "name": f["name"].strip(), "category": f["category"].strip(),
-            "unit": f.get("unit", "ea").strip() or "ea", "cost": float(f["cost"]), "price": float(f["price"]),
+            "sku": f["sku"].strip().upper()[:40], "name": f["name"].strip()[:150], "category": f["category"].strip()[:60],
+            "unit": (f.get("unit", "ea").strip() or "ea")[:12], "cost": float(f["cost"]), "price": float(f["price"]),
             "reorder_level": int(f["reorder_level"]),
-            "primary_supplier_id": int(f["primary_supplier_id"]) if f.get("primary_supplier_id") else None,
-            "backup_supplier_id": int(f["backup_supplier_id"]) if f.get("backup_supplier_id") else None,
+            "primary_supplier_id": _supplier_or_none(c, f.get("primary_supplier_id")),
+            "backup_supplier_id": _supplier_or_none(c, f.get("backup_supplier_id")),
         }
     except (KeyError, ValueError):
         raise InventoryError("Cost and price must be numbers and the reorder level a whole number")
@@ -293,44 +284,57 @@ def _product_form_values():
     return vals
 
 
+def _form_lists():
+    suppliers = db.query("SELECT id, name FROM suppliers WHERE org_id = ? AND active = 1 ORDER BY name", (g.org,))
+    cats = [r["category"] for r in db.query("SELECT DISTINCT category FROM products WHERE org_id = ? ORDER BY category",
+                                             (g.org,))]
+    return suppliers, cats
+
+
 @app.route("/products/new", methods=["GET", "POST"])
 @login_required("manager")
 def product_new():
-    suppliers = db.query("SELECT id, name FROM suppliers WHERE active = 1 ORDER BY name")
-    cats = [r["category"] for r in db.query("SELECT DISTINCT category FROM products ORDER BY category")]
+    suppliers, cats = _form_lists()
     if request.method == "POST":
         try:
-            v = _product_form_values()
             with db.tx() as c:
-                if c.one("SELECT id FROM products WHERE sku = ?", (v["sku"],)):
+                v = _product_form_values(c)
+                if c.one("SELECT id FROM products WHERE sku = ? AND org_id = ?", (v["sku"], g.org)):
                     raise InventoryError(f"SKU {v['sku']} already exists")
-                pid = c.one("INSERT INTO products (sku, name, category, unit, cost, price, reorder_level, "
-                            "primary_supplier_id, backup_supplier_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                            "RETURNING id", (*v.values(), time.time()))["id"]
-                db.audit(c, g.user["id"], "create", "product", pid, v["sku"])
-            flash(f"Created {v['name']}. Receive stock against a PO or use a stock count to set the opening quantity.", "ok")
+                pid = c.one("INSERT INTO products (org_id, sku, name, category, unit, cost, price, reorder_level, "
+                            "primary_supplier_id, backup_supplier_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                            "RETURNING id", (g.org, *v.values(), time.time()))["id"]
+                opening = int(request.form.get("opening_stock") or 0)
+                if opening < 0:
+                    raise InventoryError("Opening stock can't be negative")
+                if opening:
+                    loc = owned(c, g.org, "locations", request.form.get("opening_location"), "location")
+                    inventory.apply_movement(c, g.org, pid, loc["id"], opening, "opening", g.user["id"],
+                                             note="Opening stock")
+                db.audit(c, g.org, g.user["id"], "create", "product", pid, v["sku"])
+            flash(f"Created {v['name']}.", "ok")
             return redirect(url_for("product", pid=pid))
-        except InventoryError as e:
-            flash(str(e), "error")
-    return render_template("product_form.html", p=request.form or {}, suppliers=suppliers, cats=cats, new=True)
+        except (InventoryError, ValueError) as e:
+            flash(str(e) if isinstance(e, InventoryError) else "Opening stock must be a whole number", "error")
+    return render_template("product_form.html", p=request.form or {}, suppliers=suppliers, cats=cats, new=True,
+                           locations=locations())
 
 
 @app.route("/products/<int:pid>/edit", methods=["GET", "POST"])
 @login_required("manager")
 def product_edit(pid):
-    p = db.one("SELECT * FROM products WHERE id = ?", (pid,)) or abort(404)
-    suppliers = db.query("SELECT id, name FROM suppliers WHERE active = 1 ORDER BY name")
-    cats = [r["category"] for r in db.query("SELECT DISTINCT category FROM products ORDER BY category")]
+    p = db.one("SELECT * FROM products WHERE id = ? AND org_id = ?", (pid, g.org)) or abort(404)
+    suppliers, cats = _form_lists()
     if request.method == "POST":
         try:
-            v = _product_form_values()
             with db.tx() as c:
-                if c.one("SELECT id FROM products WHERE sku = ? AND id <> ?", (v["sku"], pid)):
+                v = _product_form_values(c)
+                if c.one("SELECT id FROM products WHERE sku = ? AND org_id = ? AND id <> ?", (v["sku"], g.org, pid)):
                     raise InventoryError(f"SKU {v['sku']} is used by another product")
                 c.execute("UPDATE products SET sku = ?, name = ?, category = ?, unit = ?, cost = ?, price = ?, "
-                          "reorder_level = ?, primary_supplier_id = ?, backup_supplier_id = ? WHERE id = ?",
-                          (*v.values(), pid))
-                db.audit(c, g.user["id"], "update", "product", pid, v["sku"])
+                          "reorder_level = ?, primary_supplier_id = ?, backup_supplier_id = ? WHERE id = ? AND org_id = ?",
+                          (*v.values(), pid, g.org))
+                db.audit(c, g.org, g.user["id"], "update", "product", pid, v["sku"])
             flash("Saved.", "ok")
             return redirect(url_for("product", pid=pid))
         except InventoryError as e:
@@ -342,10 +346,9 @@ def product_edit(pid):
 @app.post("/products/<int:pid>/archive")
 @login_required("manager")
 def product_archive(pid):
-    p = db.one("SELECT active FROM products WHERE id = ?", (pid,)) or abort(404)
-    with db.tx() as c:
-        c.execute("UPDATE products SET active = ? WHERE id = ?", (0 if p["active"] else 1, pid))
-        db.audit(c, g.user["id"], "archive" if p["active"] else "restore", "product", pid)
+    p = db.one("SELECT active FROM products WHERE id = ? AND org_id = ?", (pid, g.org)) or abort(404)
+    db.execute("UPDATE products SET active = ? WHERE id = ?", (0 if p["active"] else 1, pid))
+    audit("archive" if p["active"] else "restore", "product", pid)
     flash("Product archived. It's hidden from lists and the planner." if p["active"] else "Product restored.", "ok")
     return redirect(url_for("product", pid=pid))
 
@@ -354,20 +357,22 @@ def product_archive(pid):
 @login_required()
 def product(pid):
     with db.tx() as c:
-        rows = inventory.product_rows(c, "p.id = ?", (pid,))
+        rows = inventory.product_rows(g.org, c, "p.id = ?", (pid,))
         if not rows:
             abort(404)
         p = rows[0]
         stock = c.query("SELECT l.id, l.name, l.code, COALESCE(s.qty, 0) AS qty FROM locations l "
-                        "LEFT JOIN stock s ON s.location_id = l.id AND s.product_id = ? ORDER BY l.id", (pid,))
+                        "LEFT JOIN stock s ON s.location_id = l.id AND s.product_id = ? WHERE l.org_id = ? ORDER BY l.id",
+                        (pid, g.org))
         moves = c.query("SELECT m.*, l.code AS loc, u.name AS user_name FROM movements m JOIN locations l "
                         "ON l.id = m.location_id LEFT JOIN users u ON u.id = m.user_id WHERE m.product_id = ? "
-                        "AND NOT (m.kind = 'sale' AND m.ref_type = 'pos') ORDER BY m.id DESC LIMIT 40", (pid,))
-        backup = c.one("SELECT name, lead_time_days FROM suppliers WHERE id = ?", (p["backup_supplier_id"],)) \
-            if p["backup_supplier_id"] else None
+                        "AND m.org_id = ? AND NOT (m.kind = 'sale' AND m.ref_type = 'pos') ORDER BY m.id DESC LIMIT 40",
+                        (pid, g.org))
+        backup = c.one("SELECT name, lead_time_days FROM suppliers WHERE id = ? AND org_id = ?",
+                       (p["backup_supplier_id"], g.org)) if p["backup_supplier_id"] else None
         open_lines = c.query("SELECT o.id, o.status, o.expected_at, l.qty - l.received_qty AS remaining "
                              "FROM po_lines l JOIN purchase_orders o ON o.id = l.po_id WHERE l.product_id = ? "
-                             "AND o.status IN ('draft', 'sent', 'partial') ORDER BY o.id DESC", (pid,))
+                             "AND o.org_id = ? AND o.status IN ('draft', 'sent', 'partial') ORDER BY o.id DESC", (pid, g.org))
     now = time.time()
     chart = [{"label": time.strftime("%b %d", time.localtime(now - (27 - i) * 86400)), "value": v}
              for i, v in enumerate(p["history"] or [0] * 28)]
@@ -380,7 +385,7 @@ def product(pid):
 @app.post("/products/<int:pid>/adjust")
 @login_required("manager")
 def product_adjust(pid):
-    return run_action(lambda: inventory.adjust(g.user["id"], pid, int(request.form["location_id"]),
+    return run_action(lambda: inventory.adjust(g.org, g.user["id"], pid, request.form.get("location_id"),
                                                request.form.get("counted"), request.form.get("reason")),
                       lambda d: f"Stock count saved ({d:+d}).", url_for("product", pid=pid))
 
@@ -388,8 +393,8 @@ def product_adjust(pid):
 @app.post("/products/<int:pid>/transfer")
 @login_required()
 def product_transfer(pid):
-    return run_action(lambda: inventory.transfer(g.user["id"], pid, int(request.form["from_loc"]),
-                                                 int(request.form["to_loc"]), request.form.get("qty")),
+    return run_action(lambda: inventory.transfer(g.org, g.user["id"], pid, request.form.get("from_loc"),
+                                                 request.form.get("to_loc"), request.form.get("qty")),
                       "Transfer done.", url_for("product", pid=pid))
 
 
@@ -407,22 +412,26 @@ def suppliers():
         "(SELECT COUNT(*) FROM purchase_orders o WHERE o.supplier_id = s.id AND o.status = 'received') AS received_pos, "
         "(SELECT COUNT(*) FROM purchase_orders o WHERE o.supplier_id = s.id AND o.status = 'received' "
         "   AND o.closed_at <= o.expected_at) AS on_time "
-        "FROM suppliers s ORDER BY s.active DESC, s.name")
+        "FROM suppliers s WHERE s.org_id = ? ORDER BY s.active DESC, s.name", (g.org,))
     return render_template("suppliers.html", rows=rows)
 
 
 def _supplier_values():
     f = request.form
     try:
-        v = {"name": f["name"].strip(), "contact": f.get("contact", "").strip(), "email": f.get("email", "").strip(),
-             "phone": f.get("phone", "").strip(), "lead_time_days": int(f["lead_time_days"]),
-             "price_factor": float(f.get("price_factor") or 1)}
+        v = {"name": f["name"].strip()[:150], "contact": f.get("contact", "").strip()[:100],
+             "email": f.get("email", "").strip()[:254], "phone": f.get("phone", "").strip()[:40],
+             "lead_time_days": int(f["lead_time_days"]), "price_factor": float(f.get("price_factor") or 1)}
     except (KeyError, ValueError):
         raise InventoryError("Lead time must be a whole number of days")
     if not v["name"]:
         raise InventoryError("Name is required")
+    if v["email"] and not auth.valid_email(v["email"]):
+        raise InventoryError("That email address doesn't look right")
     if not 0 <= v["lead_time_days"] <= 365:
         raise InventoryError("Lead time must be between 0 and 365 days")
+    if not 0.1 <= v["price_factor"] <= 10:
+        raise InventoryError("Price index must be between 0.1 and 10")
     return v
 
 
@@ -430,7 +439,7 @@ def _supplier_values():
 @app.route("/suppliers/<int:sid>/edit", methods=["GET", "POST"])
 @login_required("manager")
 def supplier_form(sid=None):
-    s = db.one("SELECT * FROM suppliers WHERE id = ?", (sid,)) if sid else {}
+    s = db.one("SELECT * FROM suppliers WHERE id = ? AND org_id = ?", (sid, g.org)) if sid else {}
     if sid and not s:
         abort(404)
     if request.method == "POST":
@@ -439,12 +448,12 @@ def supplier_form(sid=None):
             with db.tx() as c:
                 if sid:
                     c.execute("UPDATE suppliers SET name = ?, contact = ?, email = ?, phone = ?, lead_time_days = ?, "
-                              "price_factor = ? WHERE id = ?", (*v.values(), sid))
-                    db.audit(c, g.user["id"], "update", "supplier", sid, v["name"])
+                              "price_factor = ? WHERE id = ? AND org_id = ?", (*v.values(), sid, g.org))
+                    db.audit(c, g.org, g.user["id"], "update", "supplier", sid, v["name"])
                 else:
-                    sid = c.one("INSERT INTO suppliers (name, contact, email, phone, lead_time_days, price_factor) "
-                                "VALUES (?, ?, ?, ?, ?, ?) RETURNING id", tuple(v.values()))["id"]
-                    db.audit(c, g.user["id"], "create", "supplier", sid, v["name"])
+                    sid = c.one("INSERT INTO suppliers (org_id, name, contact, email, phone, lead_time_days, price_factor) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id", (g.org, *v.values()))["id"]
+                    db.audit(c, g.org, g.user["id"], "create", "supplier", sid, v["name"])
             flash("Supplier saved.", "ok")
             return redirect(url_for("suppliers"))
         except InventoryError as e:
@@ -456,10 +465,9 @@ def supplier_form(sid=None):
 @app.post("/suppliers/<int:sid>/toggle")
 @login_required("manager")
 def supplier_toggle(sid):
-    s = db.one("SELECT active FROM suppliers WHERE id = ?", (sid,)) or abort(404)
-    with db.tx() as c:
-        c.execute("UPDATE suppliers SET active = ? WHERE id = ?", (0 if s["active"] else 1, sid))
-        db.audit(c, g.user["id"], "deactivate" if s["active"] else "activate", "supplier", sid)
+    s = db.one("SELECT active FROM suppliers WHERE id = ? AND org_id = ?", (sid, g.org)) or abort(404)
+    db.execute("UPDATE suppliers SET active = ? WHERE id = ?", (0 if s["active"] else 1, sid))
+    audit("deactivate" if s["active"] else "activate", "supplier", sid)
     return redirect(url_for("suppliers"))
 
 
@@ -471,14 +479,15 @@ def supplier_toggle(sid):
 @login_required()
 def pos():
     status = request.args.get("status", "")
-    where, params = ("WHERE o.status = ?", (status,)) if status else ("", ())
+    where, params = ("AND o.status = ?", (g.org, status)) if status else ("", (g.org,))
     rows = db.query(
         "SELECT o.*, s.name AS supplier, l.name AS location, "
         "(SELECT COALESCE(SUM(qty * unit_cost), 0) FROM po_lines WHERE po_id = o.id) AS total, "
         "(SELECT COUNT(*) FROM po_lines WHERE po_id = o.id) AS lines "
         f"FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id JOIN locations l ON l.id = o.location_id "
-        f"{where} ORDER BY o.id DESC LIMIT 200", params)
-    counts = {r["status"]: r["n"] for r in db.query("SELECT status, COUNT(*) AS n FROM purchase_orders GROUP BY status")}
+        f"WHERE o.org_id = ? {where} ORDER BY o.id DESC LIMIT 200", params)
+    counts = {r["status"]: r["n"] for r in db.query(
+        "SELECT status, COUNT(*) AS n FROM purchase_orders WHERE org_id = ? GROUP BY status", (g.org,))}
     return render_template("pos.html", rows=rows, status=status, counts=counts, now=time.time())
 
 
@@ -489,32 +498,70 @@ def po_new():
         f = request.form
         lines = list(zip(f.getlist("product_id"), f.getlist("qty"), f.getlist("unit_cost")))
         try:
-            po_id = inventory.create_manual_po(g.user["id"], f.get("supplier_id"), f.get("location_id"), lines,
+            po_id = inventory.create_manual_po(g.org, g.user["id"], f.get("supplier_id"), f.get("location_id"), lines,
                                                f.get("notes", "").strip() or None)
             flash("Draft created. Check it over, then send it to the supplier.", "ok")
             return redirect(url_for("po", po_id=po_id))
-        except (InventoryError, TypeError, ValueError) as e:
-            flash(str(e) if isinstance(e, InventoryError) else "Pick a supplier and location", "error")
-    products = db.query("SELECT id, sku, name, cost, primary_supplier_id FROM products WHERE active = 1 ORDER BY name")
-    suppliers = db.query("SELECT id, name, lead_time_days FROM suppliers WHERE active = 1 ORDER BY name")
-    locations = db.query("SELECT * FROM locations ORDER BY id")
-    return render_template("po_new.html", products=products, suppliers=suppliers, locations=locations,
+        except InventoryError as e:
+            flash(str(e), "error")
+    products_ = db.query("SELECT id, sku, name, cost, primary_supplier_id FROM products WHERE org_id = ? AND active = 1 "
+                         "ORDER BY name", (g.org,))
+    suppliers_ = db.query("SELECT id, name, lead_time_days FROM suppliers WHERE org_id = ? AND active = 1 ORDER BY name",
+                          (g.org,))
+    return render_template("po_new.html", products=products_, suppliers=suppliers_, locations=locations(),
                            preselect=request.args.get("product", type=int),
                            preselect_qty=request.args.get("qty", type=int))
+
+
+def _po(po_id):
+    return db.one("SELECT o.*, s.name AS supplier, s.email, s.contact, s.lead_time_days, l.name AS location, "
+                  "u.name AS creator FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id "
+                  "JOIN locations l ON l.id = o.location_id LEFT JOIN users u ON u.id = o.created_by "
+                  "WHERE o.id = ? AND o.org_id = ?", (po_id, g.org))
+
+
+def _po_lines(po_id):
+    return db.query("SELECT l.*, p.name, p.sku, p.unit FROM po_lines l JOIN products p ON p.id = l.product_id "
+                    "WHERE l.po_id = ? ORDER BY p.name", (po_id,))
 
 
 @app.get("/purchase-orders/<int:po_id>")
 @login_required()
 def po(po_id):
-    o = db.one("SELECT o.*, s.name AS supplier, s.email, s.lead_time_days, l.name AS location, u.name AS creator "
-               "FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id JOIN locations l ON l.id = o.location_id "
-               "LEFT JOIN users u ON u.id = o.created_by WHERE o.id = ?", (po_id,)) or abort(404)
-    lines = db.query("SELECT l.*, p.name, p.sku FROM po_lines l JOIN products p ON p.id = l.product_id "
-                     "WHERE l.po_id = ? ORDER BY p.name", (po_id,))
+    o = _po(po_id) or abort(404)
+    lines = _po_lines(po_id)
     history = db.query("SELECT a.*, u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id "
-                       "WHERE a.entity = 'purchase_order' AND a.entity_id = ? ORDER BY a.id", (po_id,))
+                       "WHERE a.org_id = ? AND a.entity = 'purchase_order' AND a.entity_id = ? ORDER BY a.id",
+                       (g.org, po_id))
     return render_template("po.html", o=o, lines=lines, history=history,
                            total=sum(l["qty"] * l["unit_cost"] for l in lines), now=time.time())
+
+
+def email_po(o, lines):
+    """Email a sent PO to the supplier. Returns a message for the user."""
+    if not o["email"]:
+        return "No email on file for this supplier, so nothing was emailed."
+    if is_demo():
+        return "Emails are switched off in the shared demo, so nothing was emailed."
+    if not mailer.configured():
+        return "Email isn't set up on this server, so nothing was emailed."
+    total = sum(l["qty"] * l["unit_cost"] for l in lines)
+    body = [f"Hello {o['contact'] or o['supplier']},", "",
+            f"Please supply the following for {g.user['org_name']}, purchase order PO-{o['id']:05d}:", ""]
+    body += [f"  {l['qty']:>6} {l['unit']:<4} {l['name']} ({l['sku']}) @ ${l['unit_cost']:,.2f} = "
+             f"${l['qty'] * l['unit_cost']:,.2f}" for l in lines]
+    body += ["", f"Total: ${total:,.2f}", f"Deliver to: {o['location']}",
+             f"Requested by: {time.strftime('%b %d, %Y', time.localtime(time.time() + o['lead_time_days'] * 86400))}"]
+    if o["notes"]:
+        body += ["", f"Notes: {o['notes']}"]
+    body += ["", f"Please reply to confirm. Thank you,", g.user["name"], g.user["org_name"]]
+    try:
+        mailer.send(o["email"], f"Purchase order PO-{o['id']:05d} from {g.user['org_name']}", "\n".join(body))
+    except mailer.MailError as e:
+        return f"The order is marked as sent, but the email failed: {e}"
+    db.execute("UPDATE purchase_orders SET emailed_at = ? WHERE id = ?", (time.time(), o["id"]))
+    audit("email", "purchase_order", o["id"], o["email"])
+    return f"Emailed to {o['email']}."
 
 
 @app.post("/purchase-orders/<int:po_id>/<action>")
@@ -522,15 +569,22 @@ def po(po_id):
 def po_action(po_id, action):
     if action == "receive":
         qty = {k.split("_", 1)[1]: v for k, v in request.form.items() if k.startswith("recv_")}
-        return run_action(lambda: inventory.receive_po(g.user["id"], po_id, qty),
+        return run_action(lambda: inventory.receive_po(g.org, g.user["id"], po_id, qty),
                           lambda st: "Received. Stock updated." + (" Some lines are still open." if st == "partial" else ""),
                           url_for("po", po_id=po_id))
     if action in ("send", "cancel"):
         if not can("manager"):
             abort(403, "This needs the manager role.")
-        return run_action(lambda: inventory.transition_po(g.user["id"], po_id, action),
-                          "Order sent to supplier." if action == "send" else "Order cancelled.",
-                          url_for("po", po_id=po_id))
+        try:
+            inventory.transition_po(g.org, g.user["id"], po_id, action)
+        except InventoryError as e:
+            flash(str(e), "error")
+            return redirect(url_for("po", po_id=po_id))
+        msg = "Order sent." if action == "send" else "Order cancelled."
+        if action == "send" and request.form.get("email"):
+            msg += " " + email_po(_po(po_id), _po_lines(po_id))
+        flash(msg, "ok")
+        return redirect(url_for("po", po_id=po_id))
     abort(404)
 
 
@@ -544,7 +598,7 @@ def sales():
     rows = db.query("SELECT s.*, l.name AS location, u.name AS user_name, "
                     "(SELECT SUM(qty) FROM sale_lines WHERE sale_id = s.id) AS units "
                     "FROM sales s JOIN locations l ON l.id = s.location_id LEFT JOIN users u ON u.id = s.user_id "
-                    "ORDER BY s.id DESC LIMIT 200")
+                    "WHERE s.org_id = ? ORDER BY s.id DESC LIMIT 200", (g.org,))
     return render_template("sales.html", rows=rows)
 
 
@@ -554,29 +608,29 @@ def sale_new():
     if request.method == "POST":
         f = request.form
         try:
-            sid = inventory.create_sale(g.user["id"], int(f["location_id"]), f.get("customer"),
+            sid = inventory.create_sale(g.org, g.user["id"], f.get("location_id"), f.get("customer"),
                                         list(zip(f.getlist("product_id"), f.getlist("qty"))))
             flash("Sale recorded and stock deducted.", "ok")
             return redirect(url_for("sale", sid=sid))
         except InventoryError as e:
             flash(str(e) + ". Nothing was saved.", "error")
-    products = db.query("SELECT p.id, p.sku, p.name, p.price, s.location_id, s.qty FROM products p "
-                        "LEFT JOIN stock s ON s.product_id = p.id WHERE p.active = 1 ORDER BY p.name")
-    stock = {}
-    catalog = {}
-    for r in products:
+    rows = db.query("SELECT p.id, p.sku, p.name, p.price, s.location_id, s.qty FROM products p "
+                    "LEFT JOIN stock s ON s.product_id = p.id WHERE p.org_id = ? AND p.active = 1 ORDER BY p.name",
+                    (g.org,))
+    stock, catalog = {}, {}
+    for r in rows:
         catalog[r["id"]] = {"id": r["id"], "name": r["name"], "sku": r["sku"], "price": r["price"]}
         if r["location_id"]:
             stock.setdefault(r["id"], {})[r["location_id"]] = r["qty"]
-    locations = db.query("SELECT * FROM locations ORDER BY id")
-    return render_template("sale_new.html", catalog=list(catalog.values()), stock=stock, locations=locations)
+    return render_template("sale_new.html", catalog=list(catalog.values()), stock=stock, locations=locations())
 
 
 @app.get("/sales/<int:sid>")
 @login_required()
 def sale(sid):
     s = db.one("SELECT s.*, l.name AS location, u.name AS user_name FROM sales s JOIN locations l "
-               "ON l.id = s.location_id LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ?", (sid,)) or abort(404)
+               "ON l.id = s.location_id LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.org_id = ?",
+               (sid, g.org)) or abort(404)
     lines = db.query("SELECT sl.*, p.name, p.sku FROM sale_lines sl JOIN products p ON p.id = sl.product_id "
                      "WHERE sl.sale_id = ?", (sid,))
     return render_template("sale.html", s=s, lines=lines)
@@ -590,16 +644,18 @@ def sale(sid):
 @login_required()
 def reports():
     with db.tx() as c:
-        products = inventory.product_rows(c)
+        products_ = inventory.product_rows(g.org, c)
         by_loc = c.query("SELECT l.name, COALESCE(SUM(s.qty * p.cost), 0) AS value, COALESCE(SUM(s.qty), 0) AS units "
                          "FROM locations l LEFT JOIN stock s ON s.location_id = l.id LEFT JOIN products p "
-                         "ON p.id = s.product_id AND p.active = 1 GROUP BY l.id, l.name ORDER BY l.id")
+                         "ON p.id = s.product_id AND p.active = 1 WHERE l.org_id = ? GROUP BY l.id, l.name ORDER BY l.id",
+                         (g.org,))
         rev90 = {r["product_id"]: r for r in c.query(
             "SELECT m.product_id, -SUM(m.qty_delta) AS units, -SUM(m.qty_delta * p.price) AS revenue, "
             "-SUM(m.qty_delta * (p.price - p.cost)) AS margin FROM movements m JOIN products p ON p.id = m.product_id "
-            "WHERE m.kind = 'sale' AND m.ts >= ? GROUP BY m.product_id", (time.time() - 90 * 86400,))}
+            "WHERE m.org_id = ? AND m.kind = 'sale' AND m.ts >= ? GROUP BY m.product_id",
+            (g.org, time.time() - 90 * 86400))}
     by_cat = {}
-    for p in products:
+    for p in products_:
         d = by_cat.setdefault(p["category"], {"category": p["category"], "value": 0, "units": 0, "skus": 0})
         d["value"] += p["value"]
         d["units"] += p["on_hand"]
@@ -609,81 +665,34 @@ def reports():
         p["margin90"] = r.get("margin") or 0
         p["units90"] = r.get("units") or 0
     # ABC analysis: A = top 80% of revenue, B = next 15%, C = the rest.
-    total_rev = sum(p["rev90"] for p in products) or 1
+    total_rev = sum(p["rev90"] for p in products_) or 1
     running = 0
-    abc = sorted(products, key=lambda p: -p["rev90"])
+    abc = sorted(products_, key=lambda p: -p["rev90"])
     for p in abc:
         running += p["rev90"]
         share = running / total_rev
         p["abc"] = "A" if share <= 0.8 or running == p["rev90"] else "B" if share <= 0.95 else "C"
         p["rev_share"] = p["rev90"] / total_rev * 100
         p["turns"] = (p["units90"] * 4) / p["on_hand"] if p["on_hand"] else None  # annualised
-    slow = sorted([p for p in products if p["on_hand"] > 0 and (p["days_of_cover"] is None or p["days_of_cover"] > 90)],
+    slow = sorted([p for p in products_ if p["on_hand"] > 0 and (p["days_of_cover"] is None or p["days_of_cover"] > 90)],
                   key=lambda p: -p["value"])
     cats_sorted = sorted(by_cat.values(), key=lambda d: -d["value"])
     return render_template("reports.html", by_cat=cats_sorted,
                            cat_chart=[{"label": d["category"], "value": round(d["value"], 2)} for d in cats_sorted],
-                           by_loc=by_loc, abc=abc, slow=slow, total_value=sum(p["value"] for p in products),
+                           by_loc=by_loc, abc=abc, slow=slow, total_value=sum(p["value"] for p in products_),
                            total_rev=total_rev if total_rev != 1 else 0)
 
 
 @app.get("/activity")
 @login_required()
 def activity():
-    audit = db.query("SELECT a.*, u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id "
-                     "ORDER BY a.id DESC LIMIT 100")
+    audit_rows = db.query("SELECT a.*, u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id "
+                          "WHERE a.org_id = ? ORDER BY a.id DESC LIMIT 100", (g.org,))
     moves = db.query("SELECT m.*, p.name, p.sku, l.code AS loc, u.name AS user_name FROM movements m "
                      "JOIN products p ON p.id = m.product_id JOIN locations l ON l.id = m.location_id "
-                     "LEFT JOIN users u ON u.id = m.user_id WHERE m.ref_type IS NULL OR m.ref_type <> 'pos' "
-                     "ORDER BY m.id DESC LIMIT 100")
-    return render_template("activity.html", audit=audit, moves=moves)
-
-
-# ---------------------------------------------------------------------------
-# Admin
-# ---------------------------------------------------------------------------
-
-@app.route("/users", methods=["GET", "POST"])
-@login_required("admin")
-def users():
-    if request.method == "POST":
-        f = request.form
-        uname = f.get("username", "").strip().lower()
-        if not uname or not f.get("name", "").strip() or len(f.get("password", "")) < 8 or f.get("role") not in ROLES:
-            flash("Username, name, a role and a password of at least 8 characters are required.", "error")
-        elif db.one("SELECT id FROM users WHERE username = ?", (uname,)):
-            flash("That username is taken.", "error")
-        else:
-            with db.tx() as c:
-                uid = c.one("INSERT INTO users (username, name, password_hash, role) VALUES (?, ?, ?, ?) RETURNING id",
-                            (uname, f["name"].strip(), generate_password_hash(f["password"]), f["role"]))["id"]
-                db.audit(c, g.user["id"], "create", "user", uid, f"{uname} ({f['role']})")
-            flash(f"User {uname} created.", "ok")
-        return redirect(url_for("users"))
-    return render_template("users.html", rows=db.query("SELECT id, username, name, role FROM users ORDER BY id"))
-
-
-@app.post("/users/<int:uid>/role")
-@login_required("admin")
-def user_role(uid):
-    role = request.form.get("role")
-    if role not in ROLES or uid == g.user["id"]:
-        flash("You can't change your own role.", "error")
-    else:
-        with db.tx() as c:
-            c.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
-            db.audit(c, g.user["id"], "role", "user", uid, role)
-        flash("Role updated.", "ok")
-    return redirect(url_for("users"))
-
-
-@app.post("/admin/reset")
-@login_required("admin")
-def reset_demo():
-    db.reset_demo()
-    session.clear()
-    flash("Demo data reset. Sign in again.", "ok")
-    return redirect(url_for("login"))
+                     "LEFT JOIN users u ON u.id = m.user_id WHERE m.org_id = ? AND (m.ref_type IS NULL OR m.ref_type <> 'pos') "
+                     "ORDER BY m.id DESC LIMIT 100", (g.org,))
+    return render_template("activity.html", audit=audit_rows, moves=moves)
 
 
 # ---------------------------------------------------------------------------
@@ -714,7 +723,7 @@ def api_meta():
 def api_runs():
     rows = db.query("SELECT r.id, r.status, r.options, r.created_at, r.started_at, r.finished_at, r.workers_used, "
                     "r.error, u.name AS user_name FROM runs r LEFT JOIN users u ON u.id = r.created_by "
-                    "ORDER BY r.id DESC LIMIT 15")
+                    "WHERE r.org_id = ? ORDER BY r.id DESC LIMIT 15", (g.org,))
     for r in rows:
         r["options"] = json.loads(r["options"])
         r["chaos"] = runner.describe_options(r["options"])
@@ -724,28 +733,29 @@ def api_runs():
 @app.post("/api/runs")
 @login_required("manager")
 def api_start_run():
-    body = request.get_json(force=True) or {}
+    body = request.get_json(force=True, silent=True) or {}
     if db.one("SELECT COUNT(*) AS n FROM runs WHERE status IN ('queued', 'running')")["n"] >= MAX_ACTIVE_RUNS:
         abort(429, "Too many runs in progress. Try again in a few seconds.")
+    if db.one("SELECT COUNT(*) AS n FROM runs WHERE org_id = ? AND status IN ('queued', 'running')", (g.org,))["n"] >= 2:
+        abort(429, "Your workspace already has runs in progress. Let them finish first.")
     crash = body.get("crash", "none")
     options = {"flaky": bool(body.get("flaky")), "primary_down": bool(body.get("primary_down")),
                "outage": bool(body.get("outage")), "crash": crash if crash in ("none", "quote", "draft_po") else "none"}
-    rid = runner.create_run(options, g.user["id"])
-    db.execute("INSERT INTO audit_log (ts, user_id, action, entity, entity_id, detail) VALUES (?, ?, 'start', 'restock_run', ?, ?)",
-               (time.time(), g.user["id"], rid, runner.describe_options(options)))
+    rid = runner.create_run(options, g.user["id"], g.org)
+    audit("start", "restock_run", rid, runner.describe_options(options))
     return {"id": rid}, 201
 
 
 @app.post("/api/runs/<int:run_id>/resume")
 @login_required("manager")
 def api_resume(run_id):
-    if not runner.resume_run(run_id):
+    if not runner.resume_run(run_id, g.org):
         abort(409, "Only failed runs can be resumed")
     return {"ok": True}
 
 
 def run_snapshot(run_id, after_event=0):
-    run = db.one("SELECT * FROM runs WHERE id = ?", (run_id,))
+    run = db.one("SELECT * FROM runs WHERE id = ? AND org_id = ?", (run_id, g.org))
     if not run:
         return None
     run["options"] = json.loads(run["options"])
@@ -773,10 +783,12 @@ def api_run(run_id):
 def api_stream(run_id):
     """Server-Sent Events. The database is the source of truth, so the stream polls it;
     it works whichever process is running the run."""
-    if not db.one("SELECT id FROM runs WHERE id = ?", (run_id,)):
+    if not db.one("SELECT id FROM runs WHERE id = ? AND org_id = ?", (run_id, g.org)):
         abort(404)
+    org = g.org
 
     def gen():
+        g.org = org  # the generator runs after the request context's g is torn down in some servers
         last_event, last_sig, idle = 0, None, 0
         deadline = time.time() + 600
         while time.time() < deadline:
@@ -795,13 +807,15 @@ def api_stream(run_id):
                     return
             time.sleep(0.3)
 
-    return Response(gen(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    from flask import stream_with_context
+    return Response(stream_with_context(gen()), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/healthz")
 def healthz():
     db.one("SELECT 1 AS ok")
-    return {"ok": True, "db": "postgres" if db.IS_PG else "sqlite"}
+    return {"ok": True, "db": "postgres" if db.IS_PG else "sqlite", "mail": mailer.backend() or "off"}
 
 
 @app.errorhandler(400)
@@ -809,6 +823,7 @@ def healthz():
 @app.errorhandler(403)
 @app.errorhandler(404)
 @app.errorhandler(409)
+@app.errorhandler(413)
 @app.errorhandler(429)
 def http_error(e):
     if request.path.startswith("/api/"):
